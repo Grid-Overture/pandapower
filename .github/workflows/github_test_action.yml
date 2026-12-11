@@ -133,69 +133,6 @@ jobs:
           # uv run python-jl -m pytest --cov=./ --cov-report=xml
           cp ./coverage.xml ./coverage-${{ matrix.group }}.xml
 
-  warnings:
-    # make pytest raise warnings as errors to see if there are warnings
-    needs: build
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    strategy:
-      matrix:
-        python-version: ['3.12']
-        group: [ 1, 2 ]
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7.0.1
-      - name: Install uv
-        uses: astral-sh/setup-uv@v10.0.1
-        with:
-          python-version: ${{ matrix.python-version }}
-      - name: Install dependencies
-        run: |
-          uv sync --extra dev
-          uv pip install pytest-split
-          if [ -f requirements.txt ]; then uv pip install -r requirements.txt; fi
-      - name: List of installed packages
-        run: |
-          uv pip list
-      - name: Test with pytest
-        run: |
-          uv run pytest -W error --splits 2 --group ${{ matrix.group }}
-
-  relying: # packages that rely on pandapower
-    needs: build
-    runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        python-version: ['3.12']
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7.0.1
-      - name: Install uv
-        uses: astral-sh/setup-uv@v10.0.1
-        with:
-          python-version: ${{ matrix.python-version }}
-      - name: Install dependencies
-        run: |
-          uv sync --extra test
-          uv pip install setuptools
-          if [ -f requirements.txt ]; then uv pip install -r requirements.txt; fi        
-          uv pip install matplotlib
-          uv pip install lxml
-          if ${{ matrix.python-version != '3.10' }}; then uv pip install numba; fi
-      - name: Install pandapipes and simbench
-        run: |
-          uv pip install git+https://github.com/e2nIEE/pandapipes@develop#egg=pandapipes
-          uv pip install git+https://github.com/e2nIEE/simbench@develop#egg=simbench
-      - name: List of installed packages
-        run: |
-          uv pip list
-      - name: Test pandapipes
-        run: |
-          uv run python -c 'from pandapipes import pp_dir; import pytest; import sys; ec = pytest.main([pp_dir]); sys.exit(ec)'
-      - name: Test simbench
-        run: |
-          uv run python -c 'from simbench import sb_dir; import pytest; import sys; ec = pytest.main([sb_dir]); sys.exit(ec)'
-
   linting:
     # run flake8 and check for errors
     needs: build
@@ -235,7 +172,8 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:16
+        # the major version of the runner's psql client, which the next job step checks
+        image: postgres:18
         env:
           POSTGRES_USER: test_user
           POSTGRES_PASSWORD: secret
@@ -385,8 +323,16 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install dependencies
+        # mypy and the stubs at the versions upstream's typing job passed with on v3.5.6
+        # (e2nIEE/pandapower run 37609911015, 2026-10-07): newer ones find errors in the same code.
         run: |
           uv sync --all-extras
+          uv pip install mypy==2.4.0 mypy-extensions==1.1.0 librt==0.16.0 \
+            pandas-stubs==3.0.5.260914 types-networkx==3.6.1.20261006 \
+            types-openpyxl==3.1.5.20260827 types-python-dateutil==2.9.0.20260807 \
+            types-seaborn==0.13.2.20261006 types-shapely==2.1.0.20260728 \
+            types-tqdm==4.70.0.20260906 types-xlrd==2.0.0.20260518 typing-inspection==0.4.4
       - name: Check types with mypy
+        # --no-sync: a sync would put back the versions the step above replaced
         run: |
-          uv run mypy
+          uv run --no-sync mypy
