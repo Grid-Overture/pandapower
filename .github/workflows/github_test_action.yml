@@ -29,9 +29,8 @@ jobs:
     timeout-minutes: 20
     strategy:
       matrix:
-        python-version: ['3.10', '3.11', '3.12', '3.13', '3.14']
-        # Reminder: when removing the support of an old python version here, then don't forget to
-        # remove it also in pyproject.toml 'requires-python' and the release pipelines
+        # Grid Overture's fork: only the Python GO Studio runs pandapower on.
+        python-version: ['3.12']
         group: [ 1, 2 ]
     steps:
 #      - uses: julia-actions/setup-julia # Update version when using this by adding commit sha!
@@ -54,21 +53,8 @@ jobs:
         run: |
           uv pip list
       - name: Test with pytest
-        if: ${{ matrix.python-version != '3.10' }}
         run: |
           uv run pytest --splits 2 --group ${{ matrix.group }} --ignore=pandapower/test/opf
-      - name: Test with pytest, Codecov and Coverage
-        if: ${{ matrix.python-version == '3.10' }}
-        run: |
-          uv pip install pytest-cov numpy~=1.26
-          uv run pytest --cov=./ --cov-report=xml --splits 2 --group ${{ matrix.group }} --ignore=pandapower/test/opf
-          cp ./coverage.xml ./coverage-${{ matrix.group }}.xml
-      - name: Upload coverage as artifact
-        if: ${{ matrix.python-version == '3.10' }}
-        uses: actions/upload-artifact@v7
-        with:
-          name: coverage-${{ matrix.group }}
-          path: ./coverage-${{ matrix.group }}.xml
 
   numpy1-support:
     runs-on: ubuntu-latest
@@ -82,10 +68,10 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@v10.0.1
         with:
-          python-version: "3.14"
+          python-version: "3.12"
       - name: Install dependencies
         run: |
-          uv sync --extra dev          
+          uv sync --extra dev
           uv pip install pytest-split
           uv pip install numpy~=1.26
           uv pip uninstall juliacall
@@ -103,7 +89,8 @@ jobs:
     continue-on-error: true
     strategy:
       matrix:
-        python-version: ['3.14']
+        # unused: this job runs the runner's own Python, 3.12 on ubuntu-latest (24.04)
+        python-version: ['3.12']
         julia-version: ['1.10']
         # Reminder: when removing the support of an old python version here, then don't forget to
         # remove it also in pyproject.toml 'requires-python'
@@ -146,37 +133,6 @@ jobs:
           # uv run python-jl -m pytest --cov=./ --cov-report=xml
           cp ./coverage.xml ./coverage-${{ matrix.group }}.xml
 
-  upload-coverage:
-    runs-on: ubuntu-latest
-    needs: build
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7.0.1
-      - name: Download artifacts
-        uses: actions/download-artifact@v8
-        with:
-          path: .
-          pattern: coverage-*
-          merge-multiple: true
-      - name: duplicate reports
-        run: |
-          ls -al
-          cp coverage-1.xml codacy-coverage-1.xml
-          cp coverage-2.xml codacy-coverage-2.xml
-      - name: Upload coverage to Codacy
-        continue-on-error: true
-        uses: codacy/codacy-coverage-reporter-action@89d6c85cfafaec52c72b6c5e8b2878d33104c699 #v1.3
-        with:
-          coverage-reports: codacy-coverage-1.xml,codacy-coverage-2.xml
-          project-token: ${{ secrets.CODACY_PROJECT_TOKEN }}
-      - name: Upload coverage to Codecov
-        continue-on-error: true
-        uses: codecov/codecov-action@5a1091511ad55cbe89839c7260b706298ca349f7 #v5
-        with:
-          token: ${{ secrets.CODECOV_TOKEN }}
-          files: ./coverage-1.xml,./coverage-2.xml
-          verbose: true
-
   warnings:
     # make pytest raise warnings as errors to see if there are warnings
     needs: build
@@ -184,7 +140,7 @@ jobs:
     timeout-minutes: 30
     strategy:
       matrix:
-        python-version: ['3.14']
+        python-version: ['3.12']
         group: [ 1, 2 ]
     steps:
       - name: Checkout
@@ -210,7 +166,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        python-version: ['3.10', '3.11', '3.12', '3.13', '3.14']
+        python-version: ['3.12']
     steps:
       - name: Checkout
         uses: actions/checkout@v7.0.1
@@ -248,7 +204,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ['3.10']
+        python-version: ['3.12']
     steps:
       - name: Checkout
         uses: actions/checkout@v7.0.1
@@ -295,7 +251,7 @@ jobs:
           --health-retries 5
     strategy:
       matrix:
-        python-version: ['3.14']
+        python-version: ['3.12']
     steps:
       - name: Wait for PostgreSQL database to be ready
         run: |
@@ -364,7 +320,7 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@v10.0.1
         with:
-          python-version: '3.14'
+          python-version: '3.12'
       - name: Install dependencies
         run: |
           uv sync --extra all --extra tutorials --extra test
@@ -388,7 +344,7 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@v10.0.1
         with:
-          python-version: '3.14'
+          python-version: '3.12'
       - name: Install dependencies
         run: |
           uv sync --extra all --extra tutorials --extra test
@@ -418,7 +374,7 @@ jobs:
     timeout-minutes: 60
     strategy:
       matrix:
-        python-version: ['3.14']
+        python-version: ['3.12']
         # Reminder: when removing the support of an old python version here, then don't forget to
         # remove it also in pyproject.toml 'requires-python'
     steps:
