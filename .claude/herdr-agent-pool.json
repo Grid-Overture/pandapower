@@ -1,0 +1,21 @@
+{
+  "$comment": "herdr-agent-pool settings for Grid Overture's pandapower fork. Pull requests target go/v3.5. Pool mode: a coordinator in the main checkout and its integrators. The merge gate is the fork's GitHub CI on the pull request head (checks.integrator ci): pandapower's whole test suite takes about 20 minutes there, so it does not run again on the machine.",
+  "base_branch": "go/v3.5",
+  "coordinator_name": "coordinator-pandapower",
+  "integrator_name": "integrator-pandapower",
+  "integrators": {
+    "min": 1,
+    "max": 2
+  },
+  "agent_args": [
+    "--strict-mcp-config",
+    "--tools",
+    "Bash,Read,Edit,Write,Glob,Grep,Skill,ToolSearch,AskUserQuestion",
+    "--append-system-prompt-file",
+    ".claude/prompts/developer.md"
+  ],
+  "checks": {
+    "integrator": "ci",
+    "ci_wait_minutes": 45
+  }
+}
