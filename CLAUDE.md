@@ -33,6 +33,10 @@ The tickets come from GO Studio's research note `docs/research/pandapower-short-
 - **Write in pandapower's style:** its ppc columns, options, result tables (`res_*_sc`), tests
   and naming. Never a separate engine beside pandapower's, and never a copy of GO Studio's code.
   A change should read as one pandapower would accept upstream.
+- **Respect what pandapower offers; fix only what is incomplete or wrong** (a missing zero
+  sequence, a negative sequence simplified away). Its options, defaults, result tables and
+  values stay as they are unless they are wrong; what the fork adds appears behind an option,
+  the way `ip` and `ith` add their columns only when asked.
 - **The standard is quoted, never recalled.** A rule taken from IEC 60909 cites the clause and
   quotes its text, from the standard the user provides.
 - **This repository is public.** Nothing internal enters it: no customer or grid-operator data
