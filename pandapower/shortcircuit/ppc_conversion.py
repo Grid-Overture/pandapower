@@ -168,7 +168,22 @@ def _add_gen_sc_z_kg_ks(net, ppc):
     r_gen, x_gen = rdss_ohm, xdss_pu * vn_gen ** 2 / sn_gen
     z_gen = (r_gen + x_gen * 1j)
     z_gen_pu = z_gen / gen_base_z_ohm
-    y_gen_pu = 1 / z_gen_pu
+
+    # Calculate K_G
+    cmax = ppc["bus"][gen_buses_ppc, C_MAX]
+    # if the terminal voltage of the generator is permanently different from the nominal voltage of the generator, it may be
+    # reqired to have a correction for U_{rG} as below (compare to equation 18) when calculating maximum SC current:
+    kg = vn_net/(vn_gen * (1+pg_percent/100)) * cmax / (1 + xdss_pu * sin_phi_gen)
+    # K_G is a bus column: it marks the generator buses, and K_S or K_SO replace it on the generator bus of a power
+    # station unit, where it is used only for faults inside the unit
+    ppc["bus"][gen_buses_ppc, K_G] = kg
+    ppc["bus"][gen_buses_ppc, V_G] = vn_gen
+
+    # each generator gets its own K_G (Z_GK = K_G * Z_G, IEC 60909-0:2001 equation 17), also with several generators on
+    # one bus; the generators on the bus of a power station unit are corrected later by K_S or K_SO of the unit
+    unit_buses_ppc = gen_buses_ppc[~gen.power_station_trafo.isnull().values]
+    kg_gen = np.where(np.isin(gen_buses_ppc, unit_buses_ppc), 1., kg)
+    y_gen_pu = 1 / (z_gen_pu * kg_gen)
 
     # this includes the Z_G from equation 21 by adding g and b to the ppc bus table
     buses, gs, bs = _sum_by_group(gen_buses_ppc, y_gen_pu.real, y_gen_pu.imag)
@@ -178,14 +193,6 @@ def _add_gen_sc_z_kg_ks(net, ppc):
     # we need to keep track of the GS abd BS values that only come from generators
     ppc["bus"][buses, GS_GEN] = gs
     ppc["bus"][buses, BS_GEN] = bs
-
-    # Calculate K_G
-    cmax = ppc["bus"][gen_buses_ppc, C_MAX]
-    # if the terminal voltage of the generator is permanently different from the nominal voltage of the generator, it may be
-    # reqired to have a correction for U_{rG} as below (compare to equation 18) when calculating maximum SC current:
-    kg = vn_net/(vn_gen * (1+pg_percent/100)) * cmax / (1 + xdss_pu * sin_phi_gen)
-    ppc["bus"][gen_buses_ppc, K_G] = kg
-    ppc["bus"][gen_buses_ppc, V_G] = vn_gen
 
     # Calculate G,B (r,x) on generator for peak current calculation
     r_gen_p = np.full_like(r_gen, fill_value=np.nan)
@@ -200,7 +207,7 @@ def _add_gen_sc_z_kg_ks(net, ppc):
         r_gen_p[large_hv_gens] = 0.05 * x_gen[large_hv_gens]
     z_gen_p = (r_gen_p + x_gen * 1j)
     z_gen_p_pu = z_gen_p / gen_base_z_ohm
-    y_gen_p_pu = 1 / z_gen_p_pu
+    y_gen_p_pu = 1 / (z_gen_p_pu * kg_gen)
 
     # GS_P/GS_B will only be updated here
     _, gen_gs_p, gen_bs_p = _sum_by_group(gen_buses_ppc, y_gen_p_pu.real, y_gen_p_pu.imag)
@@ -296,11 +303,7 @@ def _create_k_updated_ppci(net, ppci_orig, ppci_bus, zero_sequence=False):
         # Then, the R and X are multiplied by K_S (named K_ST here)
         ppci["branch"][np.ix_(ps_trafo_mask, [BR_X, BR_R])] *= ppci["branch"][np.ix_(ps_trafo_mask, [K_ST])]
 
-    gen_bus_mask = np.isnan(ppci["bus"][:, K_SG]) & (~np.isnan(ppci["bus"][:, K_G]))
-    if np.any(gen_bus_mask):
-        ppci["bus"][np.ix_(gen_bus_mask, [GS_P, BS_P])] /= ppci["bus"][np.ix_(gen_bus_mask, [K_G])]
-        ppci["bus"][np.ix_(gen_bus_mask, [GS, BS])] += (1 / ppci["bus"][np.ix_(gen_bus_mask, [K_G])] - 1) * \
-                                                       ppci["bus"][np.ix_(gen_bus_mask, [GS_GEN, BS_GEN])]
+    # the generators outside power station units already carry their own K_G (_add_gen_sc_z_kg_ks)
 
     bus_ppci = {}
     if ps_gen_bus.size > 0:

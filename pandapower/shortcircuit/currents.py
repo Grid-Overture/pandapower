@@ -222,7 +222,7 @@ def _calc_ip(net, ppci):
 def _calc_ith(net, ppci):
     tk_s = net["_options"]["tk_s"]
     kappa = ppci["bus"][:, KAPPA]
-    f = 50
+    f = net.f_hz
     n = 1
     m = (np.exp(4 * f * tk_s * np.log(kappa - 1)) - 1) / (2 * f * tk_s * np.log(kappa - 1))
     m[np.nonzero(kappa > 1.99)] = 0
