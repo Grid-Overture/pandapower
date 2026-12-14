@@ -14,12 +14,76 @@ from pandapower.pypower.idx_brch_sc import IKSS_F, IKSS_T, IP_F, IP_T, ITH_F, IT
     PKSS_F, QKSS_F, PKSS_T, QKSS_T, VKSS_MAGN_F, VKSS_MAGN_T, VKSS_ANGLE_F, VKSS_ANGLE_T, IKSS_ANGLE_F, IKSS_ANGLE_T
 from pandapower.pypower.idx_bus_sc import C_MIN, C_MAX, KAPPA, R_EQUIV, IKSS1, IP, ITH, \
     X_EQUIV, IKSS2, IKCV, M, R_EQUIV_OHM, X_EQUIV_OHM, V_G, K_SG, SKSS, \
-    PHI_IKSS1_DEGREE, PHI_IKSS2_DEGREE, PHI_IKCV_DEGREE
+    PHI_IKSS1_DEGREE, PHI_IKSS2_DEGREE, PHI_IKCV_DEGREE, IKSS_SEQ0, PHI_IKSS_SEQ0_DEGREE, \
+    IKSS_SEQ1, PHI_IKSS_SEQ1_DEGREE, IKSS_SEQ2, PHI_IKSS_SEQ2_DEGREE, SC_NOTE
 from pandapower.shortcircuit.impedance import _calc_zbus_diag
 
 import logging
 
 logger = logging.getLogger(__name__)
+
+# the operator a of symmetrical components, 120 degrees
+A = np.exp(2j * np.pi / 3)
+# a Z(0) above this, per unit, is no path to earth (as the results take Z(0) as infinite above it)
+UNEARTHED_PU = 1e9
+# SC_NOTE: why a fault is not computed at a bus, or solved otherwise (results.SC_NOTES)
+NO_EARTH_PATH = 1  # a fault to earth where the zero sequence has no path to earth
+SOLVED_AS_2PH = 2  # "2ph-e" where the zero sequence has no path to earth: the "2ph" fault
+ZERO_UNSOLVED = 3  # the zero-sequence network could not be factorized or inverted
+IMPEDANCES_CANCEL = 4  # the sequence impedances in series add up to zero
+
+
+def _phase_currents(i0, i1, i2):
+    """(Ia, Ib, Ic) of the symmetrical components (I0, I1, I2) of phase a."""
+    return i0 + i1 + i2, i0 + A ** 2 * i1 + A * i2, i0 + A * i1 + A ** 2 * i2
+
+
+def _sequence_currents(fault, c, z1, z0=None):
+    """
+    The symmetrical components (I0, I1, I2) of the current into the fault, per unit, with the
+    equivalent voltage source c at 0 degrees on phase a, and an SC_NOTE per bus (0 where none).
+    IEC 60909-0:2001, 4.1: "For the calculation of the initial symmetrical short-circuit current,
+    it is allowed to take Z(2) = Z(1)"; "2ph" is the fault between phases b and c (4.2.2, eq. 45),
+    "2ph-e" that of phases b and c to earth (4.2.3, eq. 46 to 48), "1ph" that of phase a to earth
+    (4.2.4, eq. 52). A Z(0) above UNEARTHED_PU, or not finite, is no path to earth: "1ph" draws
+    (next to) no current there, noted, and "2ph-e" is solved as "2ph". Where the impedances in
+    series cancel, nothing is computed.
+    """
+    z2 = z1
+    zero = np.zeros_like(z1)
+    note = np.zeros(z1.shape)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        if fault == "2ph":
+            i1 = c / (z1 + z2)
+            i0, i2 = zero, -i1
+        else:
+            earthed = np.abs(z0) <= UNEARTHED_PU  # False where Z(0) is not finite
+            if fault == "1ph":
+                i1 = c / (z1 + z2 + z0)
+                i0 = i2 = i1
+                note[~earthed] = NO_EARTH_PATH
+            elif fault == "2ph-e":
+                z0 = np.where(earthed, z0, 0)
+                i1 = np.where(earthed, c / (z1 + z2 * z0 / (z2 + z0)), c / (z1 + z2))
+                i2 = np.where(earthed, -i1 * z0 / (z2 + z0), -i1)
+                i0 = np.where(earthed, -i1 * z2 / (z2 + z0), 0)
+                note[~earthed] = SOLVED_AS_2PH
+            else:
+                raise ValueError("No unbalanced fault %s" % fault)
+    cancel = ~(np.isfinite(i0) & np.isfinite(i1) & np.isfinite(i2)) & (note == 0)
+    note[cancel] = IMPEDANCES_CANCEL
+    i0, i1, i2 = (np.where(cancel, np.nan, i) for i in (i0, i1, i2))
+    return i0, i1, i2, note
+
+
+def _write_sequence_currents(ppci, bus_idx, i0, i1, i2, note, baseI):
+    """The components (per unit) into the ppci in kA and degrees, with their SC_NOTE."""
+    for i, magnitude, angle in ((i0, IKSS_SEQ0, PHI_IKSS_SEQ0_DEGREE),
+                                (i1, IKSS_SEQ1, PHI_IKSS_SEQ1_DEGREE),
+                                (i2, IKSS_SEQ2, PHI_IKSS_SEQ2_DEGREE)):
+        ppci["bus"][bus_idx, magnitude] = np.abs(i / baseI)
+        ppci["bus"][bus_idx, angle] = np.angle(i, deg=True)
+    ppci["bus"][bus_idx, SC_NOTE] = note
 
 
 def _calc_ikss(net, ppci, bus_idx):
@@ -99,9 +163,25 @@ def _calc_ikss(net, ppci, bus_idx):
         ppci["bus"][gen_bus_idx, SKSS] *=\
             (ppci["bus"][gen_bus_idx, V_G] / ppci["bus"][gen_bus_idx, BASE_KV])
 
+    # the symmetrical components of the equivalent voltage source's current, scaled as IKSS1
+    if fault == "3ph":
+        i1 = ppci["bus"][bus_idx, IKSS1] * np.exp(1j * np.deg2rad(ppci["bus"][bus_idx, PHI_IKSS1_DEGREE]))
+        zero = np.zeros_like(i1)
+        _write_sequence_currents(ppci, bus_idx, zero, i1, zero, np.zeros(n_sc_bus), 1.)
+    else:
+        i0, i1, i2, note = _sequence_currents(fault, c, z_equiv)
+        k_sg = ppci["bus"][bus_idx, K_SG]
+        scale = np.where(np.isnan(k_sg), 1., ppci["bus"][bus_idx, V_G] / ppci["bus"][bus_idx, BASE_KV])
+        _write_sequence_currents(ppci, bus_idx, i0, i1, i2, note, baseI[bus_idx] / scale)
+
 
 def _calc_ikss_1ph(net, ppci, ppci_0, bus_idx):
+    """
+    Ikss of the faults to earth, "1ph" and "2ph-e", from the positive- and the zero-sequence
+    networks, with their symmetrical components (_sequence_currents).
+    """
     case = net._options["case"]
+    fault = net._options["fault"]
     c = ppci["bus"][bus_idx, C_MIN] if case == "min" else ppci["bus"][bus_idx, C_MAX]
     ppci["internal"]["baseI"] = ppci["bus"][:, BASE_KV] * np.sqrt(3) / ppci["baseMVA"]
     ppci_0["internal"]["baseI"] = ppci_0["bus"][:, BASE_KV] * np.sqrt(3) / ppci_0["baseMVA"]
@@ -124,6 +204,25 @@ def _calc_ikss_1ph(net, ppci, ppci_0, bus_idx):
     ppci_0["bus"][bus_idx, IKSS1] = np.sqrt(3) * c / z_equiv / ppci_0["bus"][bus_idx, BASE_KV] * ppci_0["baseMVA"]
     ppci["bus"][bus_idx, PHI_IKSS1_DEGREE] = 0
     ppci_0["bus"][bus_idx, PHI_IKSS1_DEGREE] = 0
+
+    z1 = ppci["bus"][bus_idx, R_EQUIV] + ppci["bus"][bus_idx, X_EQUIV] * 1j
+    z0 = ppci_0["bus"][bus_idx, R_EQUIV] + ppci_0["bus"][bus_idx, X_EQUIV] * 1j
+    if ppci_0["internal"].get("zero_solved", True):
+        i0, i1, i2, note = _sequence_currents(fault, c, z1, z0)
+    else:
+        i0 = i1 = i2 = np.full(z1.shape, np.nan, dtype=np.complex128)
+        note = np.full(z1.shape, ZERO_UNSOLVED)
+    _write_sequence_currents(ppci, bus_idx, i0, i1, i2, note, ppci["internal"]["baseI"][bus_idx])
+    # Ikss: the largest current of the faulted phases, a in "1ph" (eq. 52), b or c in "2ph-e"
+    # (eq. 46, 47); not computed where the components are not
+    if fault == "2ph-e":
+        _, i_b, i_c = _phase_currents(i0, i1, i2)
+        ikss = np.maximum(np.abs(i_b), np.abs(i_c)) / ppci["internal"]["baseI"][bus_idx]
+        ppci["bus"][bus_idx, IKSS1] = ikss
+        ppci_0["bus"][bus_idx, IKSS1] = ikss
+    not_computed = np.isnan(i1)
+    ppci["bus"][bus_idx[not_computed], IKSS1] = np.nan
+    ppci_0["bus"][bus_idx[not_computed], IKSS1] = np.nan
 
     _current_source_current(net, ppci, bus_idx)
 

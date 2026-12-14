@@ -51,17 +51,19 @@ def _calc_ybus(ppci):
 
 def _calc_zbus(net, ppci):
     try:
-        Ybus = ppci["internal"]["Ybus"]
-        sparsity = Ybus.nnz / Ybus.shape[0]**2
-        if sparsity < 0.002:
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
-                ppci["internal"]["Zbus"] = inv_sparse(Ybus).toarray()
-        else:
-            ppci["internal"]["Zbus"] = inv(Ybus.toarray())
+        ppci["internal"]["Zbus"] = _inverse(ppci["internal"]["Ybus"])
     except Exception as e:
         _clean_up(net, res=False)
         raise (e)
+
+
+def _inverse(Ybus):
+    sparsity = Ybus.nnz / Ybus.shape[0]**2
+    if sparsity < 0.002:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            return inv_sparse(Ybus).toarray()
+    return inv(Ybus.toarray())
 
 
 def _calc_zbus_diag(net, ppci, bus_idx=None):

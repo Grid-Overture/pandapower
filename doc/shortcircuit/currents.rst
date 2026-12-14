@@ -19,8 +19,15 @@ please refer to the mentioned normative document or secondary literature:
 
     `IEC 60909-0:2016 <https://webstore.iec.ch/publication/24100>`__ Short-circuit currents in three-phase a.c. systems
 
-Note: `pandapower` currently implements three-phase (symmetrical), two-phase (asymmetrical), and single-phase
-(Line-to-Ground) faults. Two-phase fault with earthing is not yet available.
+Note: `pandapower` currently implements three-phase (fault="3ph"), two-phase (fault="2ph", phases b and c),
+single-phase (Line-to-Ground, fault="1ph", phase a) and two-phase-to-ground (fault="2ph-e", phases b and c) faults.
+The unbalanced faults are solved by symmetrical components on the positive- and the zero-sequence networks, with
+the negative-sequence impedance taken equal to the positive-sequence one (IEC 60909-0:2001, 4.1). Where the zero
+sequence has no path to earth, a two-phase-to-ground fault is solved as a two-phase fault. The two-phase-to-ground
+fault takes no fault impedance, pre-fault voltage, branch results, ip or ith. With "sequence_results=True", the
+results give at each fault bus the current into the fault per phase and per sequence, with angles referred to the
+equivalent voltage source of phase a, the current to earth, and a column "note" saying why a bus is not computed or
+a fault is solved otherwise (a fault to earth where the zero sequence has no path to earth).
 
 **Ad 1)** The pandapower short-circuit calculation supports following elements:
 

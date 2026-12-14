@@ -36,4 +36,15 @@ PHI_IKSS1_DEGREE = start + 24
 PHI_IKSS2_DEGREE = start + 25
 PHI_IKCV_DEGREE  = start + 26
 
-bus_cols_sc = 27
+# symmetrical components of the current into the fault (kA, degrees), referred to the equivalent
+# voltage source c Un / sqrt(3) of phase a at the faulted bus, and why a fault is not computed or
+# solved otherwise (SC_NOTE, a code of results.SC_NOTES)
+IKSS_SEQ0            = start + 27
+PHI_IKSS_SEQ0_DEGREE = start + 28
+IKSS_SEQ1            = start + 29
+PHI_IKSS_SEQ1_DEGREE = start + 30
+IKSS_SEQ2            = start + 31
+PHI_IKSS_SEQ2_DEGREE = start + 32
+SC_NOTE              = start + 33
+
+bus_cols_sc = 34

@@ -7,3 +7,9 @@ rk_ohm;float;resistive part of equiv. (positive/negative sequence) SC impedance 
 xk_ohm;float;reactive part of equiv. (positive/negative sequence) SC impedance [Ohm]
 rk0_ohm;float;resistive part of equiv. (zero sequence) SC impedance [Ohm]
 xk0_ohm;float;reactive part of equiv. (zero sequence) SC impedance [Ohm]
+ikss_a_ka, ikss_b_ka, ikss_c_ka;float;initial short-circuit current into the fault, per phase (sequence_results) [kA]
+ikss_a_degree, ikss_b_degree, ikss_c_degree;float;its angle, from the equivalent voltage source of phase a (sequence_results) [degree]
+ikss0_ka, ikss1_ka, ikss2_ka;float;initial short-circuit current into the fault, zero, positive and negative sequence of phase a (sequence_results) [kA]
+ikss0_degree, ikss1_degree, ikss2_degree;float;its angle, from the equivalent voltage source of phase a (sequence_results) [degree]
+ike_ka;float;initial short-circuit current to earth, faults to earth only (sequence_results) [kA]
+note;string;why the fault is not computed at the bus or solved otherwise, empty if neither (sequence_results)

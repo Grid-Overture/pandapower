@@ -8,10 +8,21 @@ import pandas as pd
 
 from pandapower.pypower.idx_brch_sc import IKSS_F, IKSS_T, IP_F, IP_T, ITH_F, ITH_T, PKSS_F, QKSS_F, PKSS_T, QKSS_T, \
     VKSS_MAGN_F, VKSS_MAGN_T, VKSS_ANGLE_F, VKSS_ANGLE_T, IKSS_ANGLE_F, IKSS_ANGLE_T
-from pandapower.pypower.idx_bus_sc import IKSS1, IP, ITH, IKSS2, R_EQUIV_OHM, X_EQUIV_OHM, SKSS
-from pandapower.pypower.idx_bus import BUS_TYPE, BASE_KV
+from pandapower.pypower.idx_bus_sc import IKSS1, IP, ITH, IKSS2, R_EQUIV_OHM, X_EQUIV_OHM, SKSS, IKSS_SEQ0, \
+    PHI_IKSS_SEQ0_DEGREE, IKSS_SEQ1, PHI_IKSS_SEQ1_DEGREE, IKSS_SEQ2, PHI_IKSS_SEQ2_DEGREE, SC_NOTE
+from pandapower.pypower.idx_bus import BUS_TYPE, BASE_KV, NONE
 from pandapower.results_branch import _copy_switch_results_from_branches
 from pandapower.results import BRANCH_RESULTS_KEYS
+from pandapower.shortcircuit.currents import _phase_currents, NO_EARTH_PATH, SOLVED_AS_2PH, ZERO_UNSOLVED, \
+    IMPEDANCES_CANCEL
+
+# res_bus_sc.note of each SC_NOTE
+SC_NOTES = {
+    NO_EARTH_PATH: "no zero-sequence path to earth",
+    SOLVED_AS_2PH: "no zero-sequence path to earth: solved as a line-to-line fault",
+    ZERO_UNSOLVED: "the zero-sequence network could not be solved",
+    IMPEDANCES_CANCEL: "the sequence impedances cancel",
+}
 
 
 def _copy_result_to_ppci_orig(ppci_orig, ppci, ppci_bus, calc_options):
@@ -84,7 +95,7 @@ def _get_bus_results(net, ppc, ppc_0, bus):
     bus_lookup = net._pd2ppc_lookups["bus"]
     ppc_index = bus_lookup[net.bus.index]
 
-    if net["_options"]["fault"] == "1ph":
+    if net["_options"]["fault"] in ("1ph", "2ph-e"):
         net.res_bus_sc["ikss_ka"] = ppc_0["bus"][ppc_index, IKSS1] + ppc["bus"][ppc_index, IKSS2]
         net.res_bus_sc["rk0_ohm"] = ppc_0["bus"][ppc_index, R_EQUIV_OHM]
         net.res_bus_sc["xk0_ohm"] = ppc_0["bus"][ppc_index, X_EQUIV_OHM]
@@ -109,7 +120,44 @@ def _get_bus_results(net, ppc, ppc_0, bus):
     net.res_bus_sc.loc[net.res_bus_sc["rk_ohm"] / baseZ > 1e9, "rk_ohm"] = np.inf
     net.res_bus_sc.loc[net.res_bus_sc["xk_ohm"] / baseZ > 1e9, "xk_ohm"] = np.inf
 
+    if net._options.get("sequence_results", False):
+        _get_bus_sequence_results(net, ppc, ppc_index)
+
     net.res_bus_sc = net.res_bus_sc.loc[bus, :]
+
+
+def _get_bus_sequence_results(net, ppc, ppc_index):
+    """
+    The current into the fault per phase and per sequence, the earth current, and why a bus is not
+    computed or solved otherwise.
+    """
+    bus = ppc["bus"][ppc_index]
+    sequences = [bus[:, magnitude] * np.exp(1j * np.deg2rad(bus[:, angle])) for magnitude, angle in
+                 ((IKSS_SEQ0, PHI_IKSS_SEQ0_DEGREE), (IKSS_SEQ1, PHI_IKSS_SEQ1_DEGREE),
+                  (IKSS_SEQ2, PHI_IKSS_SEQ2_DEGREE))]
+    phases = np.array(_phase_currents(*sequences))
+    # a phase without current is the components' rounding: none, at 0 degrees
+    largest = np.abs(phases).max(axis=0, initial=0.)
+    phases[np.abs(phases) <= 1e-9 * largest] = 0.
+    for name, current in zip(("a", "b", "c"), phases):
+        net.res_bus_sc["ikss_%s_ka" % name] = np.abs(current)
+        net.res_bus_sc["ikss_%s_degree" % name] = np.angle(current, deg=True)
+    for name, magnitude, angle in (("0", IKSS_SEQ0, PHI_IKSS_SEQ0_DEGREE), ("1", IKSS_SEQ1, PHI_IKSS_SEQ1_DEGREE),
+                                   ("2", IKSS_SEQ2, PHI_IKSS_SEQ2_DEGREE)):
+        net.res_bus_sc["ikss%s_ka" % name] = bus[:, magnitude]
+        net.res_bus_sc["ikss%s_degree" % name] = bus[:, angle]
+    to_earth = net._options["fault"] in ("1ph", "2ph-e")
+    net.res_bus_sc["ike_ka"] = 3 * bus[:, IKSS_SEQ0] if to_earth else np.nan
+
+    isolated = bus[:, BUS_TYPE] == NONE
+    note = np.array([SC_NOTES.get(code, "") if code == code else "" for code in bus[:, SC_NOTE]], dtype=object)
+    if np.all(ppc["bus"][:, BUS_TYPE] == NONE):
+        note[:] = "no source in service"
+    else:
+        in_service = net.bus["in_service"].values
+        note[isolated & in_service] = "not connected to a source"
+        note[isolated & ~in_service] = "out of service"
+    net.res_bus_sc["note"] = note
 
 
 def _get_line_results(net, ppc):

@@ -6,6 +6,9 @@ Change Log
 
 - [FIXED] short circuit: each generator is corrected with its own K_G (IEC 60909-0 equation 17); with several generators on one bus, the K_G of the last one was applied to all of them
 - [FIXED] short circuit: the thermal equivalent current Ith uses the network frequency net.f_hz instead of 50 Hz
+- [ADDED] short circuit: two-phase-to-ground faults (``fault="2ph-e"``), by symmetrical components with Z(2) = Z(1)
+- [ADDED] short circuit: ``calc_sc(sequence_results=True)`` gives at the fault bus of every fault type the current per phase and per sequence with its angle, the current to earth and a ``note`` in ``res_bus_sc``
+- [FIXED] short circuit: a network without any source in service, or with a singular zero-sequence matrix, no longer raises; the buses are not computed (NaN), and where the sequence impedances of a fault cancel its current is NaN instead of infinite
 
 [3.5.6] - 2026-10-07
 -------------------------------
