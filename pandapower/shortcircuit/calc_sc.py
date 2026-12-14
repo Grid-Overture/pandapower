@@ -60,9 +60,8 @@ def calc_sc(net, bus=None,
 
             - "2ph-e" for two-phase-to-ground faults (phases b and c to earth), without fault
               impedance, pre-fault voltage, branch results, ip or ith; where the zero sequence has
-              no path to earth, it is solved as "2ph"
-
-            The unbalanced faults are solved by symmetrical components with Z(2) = Z(1).
+              no path to earth, it is solved as "2ph". The unbalanced faults are solved by
+              symmetrical components with Z(2) = Z(1)
 
         **case** (str, "max")
 
@@ -105,13 +104,17 @@ def calc_sc(net, bus=None,
         **use_pre_fault_voltage** (bool, False) whether to consider the pre-fault grid state (superposition method,
         "Type C")
 
-        **sequence_results** (bool, False) if True, res_bus_sc also gives, at each fault bus, the
-        current into the fault of each phase and each sequence of phase a (ikss_a_ka,
-        ikss_a_degree ... ikss2_ka, ikss2_degree), with angles referred to the equivalent voltage
-        source c Un / sqrt(3) of phase a, the current to earth ike_ka, and a note: why the fault
-        is not computed at the bus (NaN), or why it is solved otherwise (a fault to earth where
-        the zero sequence has no path to earth). The phasors are those of the equivalent voltage
-        source: the current sources of sgen add to ikss_ka only
+        **sequence_results** (bool, False) if True, res_bus_sc also gives at each fault bus:
+
+            - the current into the fault of each phase and of each sequence of phase a
+              (ikss_a_ka, ikss_a_degree ... ikss2_ka, ikss2_degree), with angles referred to the
+              equivalent voltage source c Un / sqrt(3) of phase a; the phasors are those of the
+              equivalent voltage source, and the current sources of sgen add to ikss_ka only
+
+            - the current to earth ike_ka
+
+            - a note saying why the fault is not computed at the bus (NaN), or why it is solved
+              otherwise (a fault to earth where the zero sequence has no path to earth)
 
 
     OUTPUT:
