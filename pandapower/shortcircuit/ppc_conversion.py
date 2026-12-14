@@ -180,9 +180,10 @@ def _add_gen_sc_z_kg_ks(net, ppc):
     ppc["bus"][gen_buses_ppc, V_G] = vn_gen
 
     # each generator gets its own K_G (Z_GK = K_G * Z_G, IEC 60909-0:2001 equation 17), also with several generators on
-    # one bus; the generators on the bus of a power station unit are corrected later by K_S or K_SO of the unit
+    # one bus; the generators on the bus of a power station unit are corrected later by K_S or K_SO of the unit, and a
+    # generator whose K_G cannot be calculated (e.g. cos_phi missing) is not corrected
     unit_buses_ppc = gen_buses_ppc[~gen.power_station_trafo.isnull().values]
-    kg_gen = np.where(np.isin(gen_buses_ppc, unit_buses_ppc), 1., kg)
+    kg_gen = np.where(np.isin(gen_buses_ppc, unit_buses_ppc) | ~np.isfinite(kg), 1., kg)
     y_gen_pu = 1 / (z_gen_pu * kg_gen)
 
     # this includes the Z_G from equation 21 by adding g and b to the ppc bus table

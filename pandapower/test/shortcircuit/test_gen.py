@@ -245,6 +245,26 @@ def test_kg_per_generator(two_generators_one_bus, case):
         assert np.allclose(n.res_line_sc.ikss_ka.values, expected.res_line_sc.ikss_ka.values, rtol=1e-9, atol=0)
 
 
+@pytest.mark.parametrize("same_bus", (False, True))
+def test_generator_without_kg(two_generators_one_bus, same_bus):
+    # a generator whose K_G cannot be calculated (cos_phi missing) is not corrected, and the others are
+    net = two_generators_one_bus
+    if not same_bus:
+        net.gen.at[1, "bus"] = 1
+    net.gen.at[1, "cos_phi"] = np.nan
+    expected = copy.deepcopy(net)
+    # its own Z_G with the data that make K_G 1
+    held_kv = 1.1 * net.bus.at[net.gen.at[1, "bus"], "vn_kv"]
+    expected.gen.loc[1, "xdss_pu"] = net.gen.at[1, "xdss_pu"] * net.gen.at[1, "vn_kv"] ** 2 / held_kv ** 2
+    expected.gen.loc[1, ["vn_kv", "cos_phi", "pg_percent"]] = [held_kv, 1., 0.]
+    expected = with_unit_kg(expected)
+    for n in (net, expected):
+        calc_sc(n, case="max", ip=True, ith=True)
+    columns = ["ikss_ka", "rk_ohm", "xk_ohm", "ip_ka", "ith_ka"]
+    assert np.all(np.isfinite(net.res_bus_sc[columns].values))
+    assert np.allclose(net.res_bus_sc[columns].values, expected.res_bus_sc[columns].values, rtol=1e-9, atol=0)
+
+
 @pytest.mark.parametrize("f_hz", (50., 60.))
 def test_ith_network_frequency(gen_three_bus_example, f_hz):
     # m of IEC 60909-0:2001 4.8 and annex A with the network frequency
