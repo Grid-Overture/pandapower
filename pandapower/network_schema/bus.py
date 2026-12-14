@@ -85,6 +85,24 @@ res_bus_sc_schema = pa.DataFrameSchema(
         "xk0_ohm": pa.Column(
             float, nullable=True, description="reactive part of equiv. (zero sequence) SC impedance [Ohm]"
         ),
+        **{
+            f"ikss{part}_{unit}": pa.Column(
+                float, nullable=True, required=False,
+                description=f"initial short-circuit current into the fault, {what}, with sequence_results [{label}]"
+            )
+            for part, what in (("_a", "phase a"), ("_b", "phase b"), ("_c", "phase c"), ("0", "zero sequence"),
+                               ("1", "positive sequence"), ("2", "negative sequence"))
+            for unit, label in (("ka", "kA"), ("degree", "degree, from c Un / sqrt(3) of phase a"))
+        },
+        "ike_ka": pa.Column(
+            float, nullable=True, required=False,
+            description="initial short-circuit current to earth, with sequence_results [kA]"
+        ),
+        "note": pa.Column(
+            pd.StringDtype, nullable=True, required=False,
+            description="why the fault is not computed at the bus or solved otherwise, empty if neither; "
+                        "with sequence_results"
+        ),
     },
     strict=False,
 )

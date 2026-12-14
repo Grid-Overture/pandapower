@@ -1502,7 +1502,7 @@ def _add_opf_options(
 
 def _add_sc_options(
     net: pandapowerNet,
-    fault: Literal["1ph", "2ph", "3ph"],
+    fault: Literal["1ph", "2ph", "2ph-e", "3ph"],
     case: Literal["max", "min"],
     lv_tol_percent: int,
     tk_s: float,
@@ -1517,6 +1517,7 @@ def _add_sc_options(
     return_all_currents: bool,
     inverse_y: bool,
     use_pre_fault_voltage: bool,
+    sequence_results: bool = False,
 ) -> None:
     """
     creates dictionary for pf, opf and short circuit calculations from input parameters.
@@ -1536,7 +1537,8 @@ def _add_sc_options(
         "kappa_method": kappa_method,
         "return_all_currents": return_all_currents,
         "inverse_y": inverse_y,
-        "use_pre_fault_voltage": use_pre_fault_voltage
+        "use_pre_fault_voltage": use_pre_fault_voltage,
+        "sequence_results": sequence_results,
     }
     _add_options(net, options)
 

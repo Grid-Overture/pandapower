@@ -3,6 +3,7 @@
 # Copyright (c) 2016-2026 by University of Kassel and Fraunhofer Institute for Energy Economics
 # and Energy System Technology (IEE), Kassel. All rights reserved.
 
+import warnings
 from numbers import Number
 
 import numpy as np
@@ -11,11 +12,12 @@ from scipy.sparse.linalg import factorized
 from pandapower.auxiliary import _clean_up, _add_ppc_options, _add_sc_options, _add_auxiliary_elements
 from pandapower.pd2ppc_zero import _pd2ppc_zero
 from pandapower.pypower.idx_brch_sc import K_ST
+from pandapower.pypower.idx_bus_sc import R_EQUIV, X_EQUIV
 from pandapower.results import _copy_results_ppci_to_ppc
 from pandapower.results import init_results
 from pandapower.shortcircuit.currents import _calc_ikss, \
     _calc_ikss_1ph, _calc_ip, _calc_ith, _calc_branch_currents, _calc_branch_currents_complex
-from pandapower.shortcircuit.impedance import _calc_zbus, _calc_ybus, _calc_rx
+from pandapower.shortcircuit.impedance import _calc_zbus, _calc_ybus, _calc_rx, _inverse
 from pandapower.shortcircuit.kappa import _add_kappa_to_ppc
 from pandapower.shortcircuit.ppc_conversion import _init_ppc, _create_k_updated_ppci, _get_is_ppci_bus
 from pandapower.shortcircuit.results import _extract_results, _copy_result_to_ppci_orig
@@ -29,7 +31,7 @@ def calc_sc(net, bus=None,
             fault="3ph", case='max', lv_tol_percent=10, topology="auto", ip=False,
             ith=False, tk_s=1., kappa_method="C", r_fault_ohm=0., x_fault_ohm=0.,
             branch_results=False, check_connectivity=True, return_all_currents=False,
-            inverse_y=True, use_pre_fault_voltage=False):
+            inverse_y=True, use_pre_fault_voltage=False, sequence_results=False):
     """
     Calculates minimal or maximal symmetrical short-circuit currents.
     The calculation is based on the method of the equivalent voltage source
@@ -55,6 +57,11 @@ def calc_sc(net, bus=None,
             - "2ph" for two-phase (phase-to-phase) short-circuits
 
             - "1ph" for single-phase-to-ground faults
+
+            - "2ph-e" for two-phase-to-ground faults (phases b and c to earth), without fault
+              impedance, pre-fault voltage, branch results, ip or ith; where the zero sequence has
+              no path to earth, it is solved as "2ph". The unbalanced faults are solved by
+              symmetrical components with Z(2) = Z(1)
 
         **case** (str, "max")
 
@@ -97,6 +104,18 @@ def calc_sc(net, bus=None,
         **use_pre_fault_voltage** (bool, False) whether to consider the pre-fault grid state (superposition method,
         "Type C")
 
+        **sequence_results** (bool, False) if True, res_bus_sc also gives at each fault bus:
+
+            - the current into the fault of each phase and of each sequence of phase a
+              (ikss_a_ka, ikss_a_degree ... ikss2_ka, ikss2_degree), with angles referred to the
+              equivalent voltage source c Un / sqrt(3) of phase a; the phasors are those of the
+              equivalent voltage source, and the current sources of sgen add to ikss_ka only
+
+            - the current to earth ike_ka
+
+            - a note saying why the fault is not computed at the bus (NaN), or why it is solved
+              otherwise (a fault to earth where the zero sequence has no path to earth)
+
 
     OUTPUT:
 
@@ -105,9 +124,14 @@ def calc_sc(net, bus=None,
 
         print(net.res_bus_sc)
     """
-    if fault not in ["3ph", "2ph", "1ph"]:
+    if fault not in ["3ph", "2ph", "1ph", "2ph-e"]:
         raise NotImplementedError(
-            "Only 3ph, 2ph and 1ph short-circuit currents implemented")
+            "Only 3ph, 2ph, 1ph and 2ph-e short-circuit currents implemented")
+
+    if fault == "2ph-e" and (r_fault_ohm or x_fault_ohm or use_pre_fault_voltage or branch_results or ip or ith):
+        raise NotImplementedError(
+            "2ph-e short-circuit currents are implemented without fault impedance, pre-fault voltage, "
+            "branch results, ip and ith")
 
     if len(net.gen) and (ip or ith):
         logger.warning("aperiodic, thermal short-circuit currents are only implemented for "
@@ -149,18 +173,23 @@ def calc_sc(net, bus=None,
     _add_sc_options(net, fault=fault, case=case, lv_tol_percent=lv_tol_percent, tk_s=tk_s, topology=topology,
                     r_fault_ohm=r_fault_ohm, x_fault_ohm=x_fault_ohm, kappa=kappa, ip=ip, ith=ith,
                     branch_results=branch_results, kappa_method=kappa_method, return_all_currents=return_all_currents,
-                    inverse_y=inverse_y, use_pre_fault_voltage=use_pre_fault_voltage)
+                    inverse_y=inverse_y, use_pre_fault_voltage=use_pre_fault_voltage,
+                    sequence_results=sequence_results)
     init_results(net, "sc")
 
     if fault in ("2ph", "3ph"):
         _calc_sc(net, bus)
-    elif fault == "1ph":
+    elif fault in ("1ph", "2ph-e"):
         _calc_sc_1ph(net, bus)
     else:
         raise ValueError("Invalid fault %s" % fault)
 
 
 def _calc_current(net, ppci_orig, bus):
+    if not ppci_orig["bus"].shape[0]:
+        # no source in service: nothing to solve, every bus is not computed
+        return
+
     # Select required ppci bus
     ppci_bus = _get_is_ppci_bus(net, bus)
 
@@ -220,13 +249,39 @@ def _calc_sc(net, bus):
         ppci["internal"].pop("ybus_fact")
 
 
+def _solve_zero_sequence(net, ppci_0):
+    """
+    Inverts (inverse_y) or factorizes the zero-sequence Ybus; returns False where it cannot (a
+    singular matrix), and the faults to earth are then not computed.
+    """
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            if net["_options"]["inverse_y"]:
+                Zbus = _inverse(ppci_0["internal"]["Ybus"])
+                if not np.all(np.isfinite(Zbus)):
+                    return False
+                ppci_0["internal"]["Zbus"] = Zbus
+            else:
+                ppci_0["internal"]["ybus_fact"] = factorized(ppci_0["internal"]["Ybus"])
+    except (RuntimeError, np.linalg.LinAlgError):
+        return False
+    return True
+
+
 def _calc_sc_1ph(net, bus):
     """
-    calculation method for single phase to ground short-circuit currents
+    calculation method for the short-circuit currents to earth, "1ph" and "2ph-e"
     """
     _add_auxiliary_elements(net)
     # pos. seq bus impedance
     ppc, ppci = _init_ppc(net)
+    if not ppci["bus"].shape[0]:
+        # no source in service: nothing to solve, every bus is not computed
+        ppc_0, _ = _pd2ppc_zero(net, ppc['branch'][:, K_ST])
+        _extract_results(net, ppc, ppc_0, bus=bus)
+        _clean_up(net)
+        return
     # Create k updated ppci
     ppci_bus = _get_is_ppci_bus(net, bus)
     _, ppci, _ = _create_k_updated_ppci(net, ppci, ppci_bus=ppci_bus)
@@ -238,17 +293,20 @@ def _calc_sc_1ph(net, bus):
 
     if net["_options"]["inverse_y"]:
         _calc_zbus(net, ppci)
-        _calc_zbus(net, ppci_0)
     else:
         # Factorization Ybus once
         ppci["internal"]["ybus_fact"] = factorized(ppci["internal"]["Ybus"])
-        ppci_0["internal"]["ybus_fact"] = factorized(ppci_0["internal"]["Ybus"])
+    ppci_0["internal"]["zero_solved"] = _solve_zero_sequence(net, ppci_0)
 
     ppci_bus = _get_is_ppci_bus(net, bus)
     _calc_rx(net, ppci, ppci_bus)
     _add_kappa_to_ppc(net, ppci)
 
-    _calc_rx(net, ppci_0, ppci_bus)
+    if ppci_0["internal"]["zero_solved"]:
+        _calc_rx(net, ppci_0, ppci_bus)
+    else:
+        ppci_0["bus"][ppci_bus, R_EQUIV] = np.nan
+        ppci_0["bus"][ppci_bus, X_EQUIV] = np.nan
     _calc_ikss_1ph(net, ppci, ppci_0, ppci_bus)
 
     if net._options["branch_results"]:
