@@ -77,6 +77,8 @@ generator which is defined by the parameter :math:`\text{sn\_kva}` in the gen ta
 .. math::
 
     \varphi = arcos(cos\_phi)
+
+Each generator is corrected with its own :math:`K_G`, also when several generators are connected to the same bus.
     
 where :math:`cos\_phi` is defined in the gen table.
 

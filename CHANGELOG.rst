@@ -4,6 +4,9 @@ Change Log
 [upcoming release] - 2026-..-..
 -------------------------------
 
+- [FIXED] short circuit: each generator is corrected with its own K_G (IEC 60909-0 equation 17); with several generators on one bus, the K_G of the last one was applied to all of them
+- [FIXED] short circuit: the thermal equivalent current Ith uses the network frequency net.f_hz instead of 50 Hz
+
 [3.5.6] - 2026-10-07
 -------------------------------
 

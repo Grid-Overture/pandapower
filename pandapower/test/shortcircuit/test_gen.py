@@ -12,6 +12,7 @@ import pytest
 from pandapower.create import create_empty_network, create_bus, create_gen, create_line_from_parameters, create_switch, \
     create_ext_grid
 from pandapower.shortcircuit.calc_sc import calc_sc
+from pandapower.test.shortcircuit.reference_cases import with_unit_kg
 
 
 @pytest.fixture
@@ -213,6 +214,69 @@ def test_gen_ext_grid_same_bus():
 #     create_gen(net, b5, vn_kv=10, xdss_pu=0.12, cos_phi=0.8, p_mw=0, sn_mva=10)
 
 #     calc_sc(net)
+
+
+@pytest.fixture
+def two_generators_one_bus():
+    net = create_empty_network(sn_mva=10)
+    b1 = create_bus(net, vn_kv=10.)
+    b2 = create_bus(net, vn_kv=10.)
+    create_ext_grid(net, b2, s_sc_max_mva=100., s_sc_min_mva=80., rx_max=0.1, rx_min=0.1)
+    create_line_from_parameters(net, b1, b2, length_km=1.0, max_i_ka=0.29, r_ohm_per_km=0.1548,
+                                x_ohm_per_km=0.0816814, c_nf_per_km=165)
+    net.line["endtemp_degree"] = 165
+    create_gen(net, b1, vn_kv=10.5, xdss_pu=0.2, rdss_ohm=0.001, cos_phi=0.8, p_mw=0.1, sn_mva=2.5)
+    create_gen(net, b1, vn_kv=11., xdss_pu=0.15, rdss_ohm=0.005, cos_phi=0.9, p_mw=0.1, sn_mva=5., pg_percent=5.)
+    return net
+
+
+@pytest.mark.parametrize("case", ("max", "min"))
+def test_kg_per_generator(two_generators_one_bus, case):
+    # each generator of a bus is corrected with its own K_G: the same as each Z_GK written whole with K_G = 1
+    net = two_generators_one_bus
+    expected = with_unit_kg(net)
+    reversed_order = copy.deepcopy(net)
+    reversed_order.gen = reversed_order.gen.iloc[::-1]
+    for n in (net, expected, reversed_order):
+        calc_sc(n, case=case, ip=True, ith=True, branch_results=True)
+    columns = ["ikss_ka", "rk_ohm", "xk_ohm", "ip_ka", "ith_ka"]
+    for n in (net, reversed_order):
+        assert np.allclose(n.res_bus_sc[columns].values, expected.res_bus_sc[columns].values, rtol=1e-9, atol=0)
+        assert np.allclose(n.res_line_sc.ikss_ka.values, expected.res_line_sc.ikss_ka.values, rtol=1e-9, atol=0)
+
+
+@pytest.mark.parametrize("same_bus", (False, True))
+def test_generator_without_kg(two_generators_one_bus, same_bus):
+    # a generator whose K_G cannot be calculated (cos_phi missing) is not corrected, and the others are
+    net = two_generators_one_bus
+    if not same_bus:
+        net.gen.at[1, "bus"] = 1
+    net.gen.at[1, "cos_phi"] = np.nan
+    expected = copy.deepcopy(net)
+    # its own Z_G with the data that make K_G 1
+    held_kv = 1.1 * net.bus.at[net.gen.at[1, "bus"], "vn_kv"]
+    expected.gen.loc[1, "xdss_pu"] = net.gen.at[1, "xdss_pu"] * net.gen.at[1, "vn_kv"] ** 2 / held_kv ** 2
+    expected.gen.loc[1, ["vn_kv", "cos_phi", "pg_percent"]] = [held_kv, 1., 0.]
+    expected = with_unit_kg(expected)
+    for n in (net, expected):
+        calc_sc(n, case="max", ip=True, ith=True)
+    columns = ["ikss_ka", "rk_ohm", "xk_ohm", "ip_ka", "ith_ka"]
+    assert np.all(np.isfinite(net.res_bus_sc[columns].values))
+    assert np.allclose(net.res_bus_sc[columns].values, expected.res_bus_sc[columns].values, rtol=1e-9, atol=0)
+
+
+@pytest.mark.parametrize("f_hz", (50., 60.))
+def test_ith_network_frequency(gen_three_bus_example, f_hz):
+    # m of IEC 60909-0:2001 4.8 and annex A with the network frequency
+    net = gen_three_bus_example
+    net.f_hz = f_hz
+    tk_s = 0.5
+    calc_sc(net, case="max", ip=True, ith=True, tk_s=tk_s)
+    ikss, ip = net.res_bus_sc.ikss_ka.values, net.res_bus_sc.ip_ka.values
+    kappa = ip / (np.sqrt(2) * ikss)
+    m = (np.exp(4 * f_hz * tk_s * np.log(kappa - 1)) - 1) / (2 * f_hz * tk_s * np.log(kappa - 1))
+    assert np.allclose(net.res_bus_sc.ith_ka.values, ikss * np.sqrt(m + 1), rtol=1e-9, atol=0)
+
 
 if __name__ == '__main__':
     pytest.main([__file__, "-xs"])
