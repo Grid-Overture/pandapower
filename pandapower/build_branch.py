@@ -1719,8 +1719,9 @@ def _calculate_sc_voltages_of_equivalent_transformers(
 def _calculate_sc_voltages_of_equivalent_transformers_zero_sequence(t3, t2, case):
     vk_3w = np.stack([t3.vk_hv_percent.values, t3.vk_mv_percent.values, t3.vk_lv_percent.values])
     vkr_3w = np.stack([t3.vkr_hv_percent.values, t3.vkr_mv_percent.values, t3.vkr_lv_percent.values])
-    vk0_3w = np.stack([t3.vk0_hv_percent.values, t3.vk0_mv_percent.values, t3.vk0_lv_percent.values])
-    vkr0_3w = np.stack([t3.vkr0_hv_percent.values, t3.vkr0_mv_percent.values, t3.vkr0_lv_percent.values])
+    # an absent zero-sequence column is NaN: a trafo3w without an earthed winding needs none
+    vk0_3w = np.stack([_column_or_nan(t3, "vk0_%s_percent" % side) for side in ("hv", "mv", "lv")])
+    vkr0_3w = np.stack([_column_or_nan(t3, "vkr0_%s_percent" % side) for side in ("hv", "mv", "lv")])
     sn = np.stack([t3.sn_hv_mva.values, t3.sn_mv_mva.values, t3.sn_lv_mva.values])
 
     vk0_2w_delta = z_br_to_bus_vector(vk0_3w, sn)
@@ -1735,11 +1736,15 @@ def _calculate_sc_voltages_of_equivalent_transformers_zero_sequence(t3, t2, case
     vkr0_2w = wye_delta_vector(vkr0_2w_delta, sn)
     vki0_2w = wye_delta_vector(vki0_2w_delta, sn)
     vk0_2w = np.sign(vki0_2w) * np.sqrt(vki0_2w ** 2 + vkr0_2w ** 2)
-    if np.any(vk0_2w == 0):
-        raise UserWarning("Equivalent transformer with zero impedance!")
+    # a leg of zero impedance is not refused here: an open winding's leg carries nothing, and the short
+    # circuit's data check (_missing_zero_sequence_data) reports one on a winding with a path
     t2["vk0_percent"] = {"hv": vk0_2w[0, :], "mv": vk0_2w[1, :], "lv": vk0_2w[2, :]}
     t2["vkr0_percent"] = {"hv": vkr0_2w[0, :], "mv": vkr0_2w[1, :], "lv": vkr0_2w[2, :]}
     t2["sn_mva"] = {"hv": sn[0, :], "mv": sn[1, :], "lv": sn[2, :]}
+
+
+def _column_or_nan(df, column):
+    return df[column].values.astype(float) if column in df.columns else np.full(len(df), np.nan)
 
 
 def z_br_to_bus_vector(z, sn):

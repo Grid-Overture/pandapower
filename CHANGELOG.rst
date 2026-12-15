@@ -18,6 +18,8 @@ Change Log
 - [FIXED] short circuit: a transformer whose vk0_percent or vkr0_percent is 0 takes its own vk_percent or vkr_percent, whatever the other transformers of its vector group have
 - [ADDED] short circuit: generators earthed at their star point (``gen.earthed``, ``r0_ohm``, ``x0_ohm``, ``rn_ohm``, ``xn_ohm``: K_G Z(0) + 3 Z_N), earthing impedances on ``shunt`` (``rn_ohm``, ``xn_ohm``: 3 Z_N) and a neutral impedance per transformer winding (``rn_hv_ohm``, ``xn_hv_ohm``, ``rn_lv_ohm``, ``xn_lv_ohm``) in the zero sequence
 - [FIXED] short circuit: zero-sequence data missing (a column absent or NaN) or giving a zero-sequence impedance of zero no longer raise; the faults to earth are not computed (NaN) and the ``note`` names the elements and columns
+- [ADDED] short circuit: the zero sequence of a trafo3w is built from the connection of each winding in its ``vector_group`` (YN: its leg in series with 3 Z_N; D: its leg to earth at the star point; Y: open), for every combination of YN, Y and D instead of ten vector groups, with a neutral impedance per winding (``rn_hv_ohm``, ``xn_hv_ohm``, ``rn_mv_ohm``, ``xn_mv_ohm``, ``rn_lv_ohm``, ``xn_lv_ohm``); the groups computed before give the same results
+- [FIXED] short circuit: a trafo3w with a zigzag winding, or with a winding of zero zero-sequence impedance that is earthed or a delta, no longer raises in a fault to earth; the faults to earth are not computed (NaN), with the ``note`` "zero sequence not held" or "zero-sequence data missing or zero" naming it. A trafo3w without an earthed winding needs no zero-sequence columns, and a zero leg on an open winding is computed
 
 [3.5.6] - 2026-10-07
 -------------------------------

@@ -1071,6 +1071,12 @@ def create_transformer3w_from_parameters(
     vector_group: str | None = None,
     tap_dependency_table: bool = False,
     id_characteristic_table: int | None = None,
+    rn_hv_ohm: float = nan,
+    xn_hv_ohm: float = nan,
+    rn_mv_ohm: float = nan,
+    xn_mv_ohm: float = nan,
+    rn_lv_ohm: float = nan,
+    xn_lv_ohm: float = nan,
     **kwargs,
 ) -> Int:
     """
@@ -1126,7 +1132,14 @@ def create_transformer3w_from_parameters(
         vkr0_mv_percent: zero sequence real part of short circuit voltage from medium to low voltage
         vkr0_lv_percent: zero sequence real part of short circuit voltage from high to low voltage
         vector_group: vector group of the 3w-transformer
-    
+        rn_hv_ohm: resistance of the neutral earthing impedance of the high voltage winding for short circuit
+            calculation, where the winding is an earthed star (YN); 0 where not given
+        xn_hv_ohm: reactance of the neutral earthing impedance of the high voltage winding
+        rn_mv_ohm: resistance of the neutral earthing impedance of the medium voltage winding
+        xn_mv_ohm: reactance of the neutral earthing impedance of the medium voltage winding
+        rn_lv_ohm: resistance of the neutral earthing impedance of the low voltage winding
+        xn_lv_ohm: reactance of the neutral earthing impedance of the low voltage winding
+
     Returns:
         The ID of the created 3w-transformer
 
@@ -1218,6 +1231,9 @@ def create_transformer3w_from_parameters(
     _set_value_if_not_nan(
         net, index, tap_dependency_table, "tap_dependency_table", "trafo3w", dtype=bool_, default_val=False
     )
+    for column, value in (("rn_hv_ohm", rn_hv_ohm), ("xn_hv_ohm", xn_hv_ohm), ("rn_mv_ohm", rn_mv_ohm),
+                          ("xn_mv_ohm", xn_mv_ohm), ("rn_lv_ohm", rn_lv_ohm), ("xn_lv_ohm", xn_lv_ohm)):
+        _set_value_if_not_nan(net, index, value, column, "trafo3w")
 
     return index
 
@@ -1265,6 +1281,12 @@ def create_transformers3w_from_parameters(  # no index ?
     vector_group: str | Iterable[str] | None = None,
     tap_dependency_table: bool | Iterable[bool] = False,
     id_characteristic_table: int | Iterable[int] | None = None,
+    rn_hv_ohm: float | Iterable[float] = nan,
+    xn_hv_ohm: float | Iterable[float] = nan,
+    rn_mv_ohm: float | Iterable[float] = nan,
+    xn_mv_ohm: float | Iterable[float] = nan,
+    rn_lv_ohm: float | Iterable[float] = nan,
+    xn_lv_ohm: float | Iterable[float] = nan,
     **kwargs,
 ) -> npt.NDArray[integer]:
     """
@@ -1320,6 +1342,13 @@ def create_transformers3w_from_parameters(  # no index ?
         vkr0_mv_percent: zero sequence real part of short circuit voltage from medium to low voltage
         vkr0_lv_percent: zero sequence real part of short circuit voltage from high to low voltage
         vector_group: vector group of the 3w-transformers
+        rn_hv_ohm: resistance of the neutral earthing impedance of the high voltage winding for short circuit
+            calculation, where the winding is an earthed star (YN); 0 where not given
+        xn_hv_ohm: reactance of the neutral earthing impedance of the high voltage winding
+        rn_mv_ohm: resistance of the neutral earthing impedance of the medium voltage winding
+        xn_mv_ohm: reactance of the neutral earthing impedance of the medium voltage winding
+        rn_lv_ohm: resistance of the neutral earthing impedance of the low voltage winding
+        xn_lv_ohm: reactance of the neutral earthing impedance of the low voltage winding
 
     Returns:
         list of ids of the created 3w-transformers
@@ -1392,6 +1421,9 @@ def create_transformers3w_from_parameters(  # no index ?
     _add_to_entries_if_not_nan(
         net, "trafo3w", entries, index, "tap_changer_type", tap_changer_type, dtype=str, default_val=None
     )
+    for column, value in (("rn_hv_ohm", rn_hv_ohm), ("xn_hv_ohm", xn_hv_ohm), ("rn_mv_ohm", rn_mv_ohm),
+                          ("xn_mv_ohm", xn_mv_ohm), ("rn_lv_ohm", rn_lv_ohm), ("xn_lv_ohm", xn_lv_ohm)):
+        _add_to_entries_if_not_nan(net, "trafo3w", entries, index, column, value)
     defaults_to_fill = [("tap_dependency_table", False)]
 
     for key in [

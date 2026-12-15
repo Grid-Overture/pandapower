@@ -18,11 +18,11 @@ from pandapower.results import _copy_results_ppci_to_ppc, BRANCH_RESULTS_KEYS
 from pandapower.results import init_results
 from pandapower.shortcircuit.currents import _calc_ikss, \
     _calc_ikss_1ph, _calc_ip, _calc_ith, _calc_branch_currents, _calc_branch_currents_complex, \
-    _calc_branch_sequences, _chosen_branch_rows, _fault_groups, ZERO_DATA
+    _calc_branch_sequences, _chosen_branch_rows, _fault_groups, ZERO_DATA, ZERO_NOT_HELD
 from pandapower.shortcircuit.impedance import _calc_zbus, _calc_ybus, _calc_ybus_zero, _calc_rx, _inverse
 from pandapower.shortcircuit.kappa import _add_kappa_to_ppc
 from pandapower.shortcircuit.ppc_conversion import _init_ppc, _create_k_updated_ppci, _get_is_ppci_bus, \
-    _missing_zero_sequence_data
+    _missing_zero_sequence_data, _zero_sequence_not_held
 from pandapower.shortcircuit.results import _extract_results, _copy_result_to_ppci_orig
 
 import logging
@@ -357,14 +357,19 @@ def _calc_sc_1ph(net, bus):
     _add_auxiliary_elements(net)
     # pos. seq bus impedance
     ppc, ppci = _init_ppc(net)
-    zero_missing = _missing_zero_sequence_data(net) if ppci["bus"].shape[0] else ""
-    if not ppci["bus"].shape[0] or zero_missing:
-        # no source in service, or zero-sequence data missing or zero anywhere in the calculation:
-        # nothing to solve, every bus is not computed
+    zero_missing = _missing_zero_sequence_data(net, ppc) if ppci["bus"].shape[0] else ""
+    zero_not_held = _zero_sequence_not_held(net, ppc) if ppci["bus"].shape[0] else ""
+    if not ppci["bus"].shape[0] or zero_missing or zero_not_held:
+        # no source in service, or zero-sequence data missing or zero, or a zero sequence not held, anywhere in
+        # the calculation: nothing to solve, every bus is not computed
         if zero_missing:
             logger.warning("faults to earth not computed: zero-sequence data missing or zero: %s" % zero_missing)
-            ppc["bus"][:, SC_NOTE] = ZERO_DATA
             ppc["zero_missing"] = zero_missing
+        if zero_not_held:
+            logger.warning("faults to earth not computed: zero sequence not held: %s" % zero_not_held)
+            ppc["zero_not_held"] = zero_not_held
+        if zero_missing or zero_not_held:
+            ppc["bus"][:, SC_NOTE] = ZERO_DATA if zero_missing else ZERO_NOT_HELD
         _extract_results(net, ppc, ppc, bus=bus)
         _clean_up(net)
         return
