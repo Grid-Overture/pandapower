@@ -455,6 +455,34 @@ def test_a_line_of_missing_or_zero_data_is_named_whichever_end_feeds_it(fault, l
     assert_not_computed(net, bus, fault, "line 0 (r0_ohm_per_km, x0_ohm_per_km: zero)")
 
 
+@pytest.mark.parametrize("live", [0, 1])
+@pytest.mark.parametrize("vector_group", ["YNyn", "Dyn", "YNd", "Yyn", "YNy", "Yzn"])
+@pytest.mark.parametrize("fault", ["1ph", "2ph-e"])
+def test_a_transformers_missing_data_are_named_whichever_end_feeds_it(fault, vector_group, live):
+    net, bus = fed_from_one_end("trafo", live, OPEN_SWITCH, vector_group=vector_group)
+    without_zero_sequence(net, "trafo", absent=False)
+    assert_not_computed(net, bus, fault, "trafo 0 (%s: missing)" % ", ".join(TWO_ENDS["trafo"][1]))
+
+
+@pytest.mark.parametrize("column", ["vector_group", "vk0_percent", "vkr0_percent", "mag0_percent"])
+def test_one_datum_missing_in_a_transformer_fed_from_its_lv_end_is_named(column):
+    # not taken from vk_percent or vkr_percent, nor the transformer taken as open
+    net, bus = fed_from_one_end("trafo", 1, OPEN_SWITCH, vector_group="Dyn")
+    net.trafo[column] = None if column == "vector_group" else np.nan
+    assert_not_computed(net, bus, "1ph", "trafo 0 (%s: missing)" % column)
+
+
+def test_a_transformer_fed_from_its_lv_end_still_takes_its_positive_sequence_where_the_zero_one_is_0():
+    found = []
+    for vk0_percent, vkr0_percent in ((0., 0.), (12., 0.5)):
+        net, _ = fed_from_one_end("trafo", 1, OPEN_SWITCH, vector_group="Dyn")
+        net.trafo["vk0_percent"], net.trafo["vkr0_percent"] = vk0_percent, vkr0_percent
+        calc_sc(net, fault="1ph", case="max", inverse_y=False, sequence_results=True)
+        found.append(net.res_bus_sc)
+    pd.testing.assert_frame_equal(*found)
+    assert found[0].ikss_ka.at[1] > 0 and found[0].note.at[1] == ""
+
+
 @pytest.mark.parametrize("how", [BUS_OUT, OPEN_SWITCH, OWN_SWITCH])
 @pytest.mark.parametrize("fault", ["1ph", "2ph-e"])
 def test_a_znyn_transformers_missing_data_are_named_from_its_star_side(fault, how):

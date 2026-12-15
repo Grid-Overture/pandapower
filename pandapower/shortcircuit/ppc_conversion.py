@@ -140,7 +140,7 @@ def _missing_zero_sequence_data(net, ppc):
     check("trafo", "hv_bus", lambda k: ["vector_group"] if groups[k] in ("", *OPEN_VECTOR_GROUPS) else
           ["vector_group", "vk0_percent", "vkr0_percent", "mag0_percent", "mag0_rx", "si0_hv_partial"],
           # the zero sequence earths the lv bus by a ZNyn's star whatever its branch is
-          other="lv_bus", held=groups == "znyn")
+          other="lv_bus", held=(groups == "znyn") | _energized_branches(net, ppc, "trafo"))
 
     # a trafo3w with an earthed winding needs its zero-sequence pairs, and a star leg of zero impedance on an
     # earthed or delta winding is refused; one with a zigzag winding is not held (_zero_sequence_not_held)
