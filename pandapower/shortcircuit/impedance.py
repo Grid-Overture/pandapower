@@ -7,12 +7,22 @@
 import warnings
 
 import numpy as np
+from scipy.sparse import csr_matrix
+from scipy.sparse.csgraph import connected_components
 from scipy.sparse.linalg import inv as inv_sparse
 from scipy.linalg import inv
 
 from pandapower.pypower.idx_bus_sc import R_EQUIV, X_EQUIV
-from pandapower.pypower.idx_bus import BASE_KV
+from pandapower.pypower.idx_bus import BASE_KV, GS, BS
+from pandapower.pypower.idx_brch import F_BUS, T_BUS, BR_R, BR_X, BR_G, BR_B, BR_G_ASYM, BR_B_ASYM, BR_STATUS, TAP
 from pandapower.auxiliary import _clean_up
+
+# pandapower writes a zero-sequence branch with no path (a delta or an unearthed star winding) as an
+# impedance of 1e20 x baseMVA: one of OPEN_BRANCH x baseMVA or more is open
+OPEN_BRANCH = 1e19
+# a connected part of the zero-sequence network whose admittance to earth is at most this share of
+# its largest admittance has no path to earth: its own rounding
+UNEARTHED_SHARE = 1e-9
 
 try:
     from pandapower.pf.makeYbus_numba import makeYbus
@@ -36,6 +46,10 @@ def _calc_rx(net, ppci, bus_idx):
         z_equiv = np.diag(Zbus)[bus_idx] + fault_impedance
     else:
         z_equiv = _calc_zbus_diag(net, ppci, bus_idx) + fault_impedance
+    unearthed = ppci["internal"].get("unearthed")
+    if unearthed is not None:
+        # a zero-sequence part with no path to earth: Z(0) infinite (_calc_ybus_zero)
+        z_equiv = np.where(unearthed[bus_idx], np.inf, z_equiv)
     ppci["bus"][bus_idx, R_EQUIV] = z_equiv.real
     ppci["bus"][bus_idx, X_EQUIV] = z_equiv.imag
 
@@ -47,6 +61,63 @@ def _calc_ybus(ppci):
     ppci["internal"]["Yf"] = Yf
     ppci["internal"]["Yt"] = Yt
     ppci["internal"]["Ybus"] = Ybus
+
+
+def _calc_ybus_zero(ppci):
+    """
+    The zero-sequence admittance matrices. Yf and Yt are those of the network as built, for the
+    branch currents. Ybus, the one solved, leaves out the branches pandapower writes as open (an
+    impedance of OPEN_BRANCH x baseMVA or more: a delta or an unearthed star winding, open at its
+    terminal in the zero sequence), each one's admittances to earth kept at its buses:
+    as links of 1e-20, they would join a part of the network behind a delta winding to an earthed
+    part, and leave its matrix singular in floating point. A connected part with no admittance to
+    earth then has no zero-sequence path to earth (Z(0) infinite, internal "unearthed"); an
+    admittance to earth of 1 pu at its buses keeps Ybus solvable, and no fault there uses it.
+    """
+    _calc_ybus(ppci)
+    bus, branch, base = ppci["bus"].copy(), ppci["branch"].copy(), ppci["baseMVA"]
+    stat = branch[:, BR_STATUS].real > 0
+    opened = stat & (np.abs(branch[:, BR_R].real + 1j * branch[:, BR_X].real) >= OPEN_BRANCH * base)
+    # makeYbus: Yff = (Ys + Bcf / 2) / tap^2 and Ytt = Ys + Bct / 2, Ysh = (GS + j BS) / baseMVA
+    tap = np.where(branch[:, TAP].real != 0, branch[:, TAP].real, 1.)
+    bcf = branch[:, BR_G].real + 1j * branch[:, BR_B].real
+    bct = bcf + branch[:, BR_G_ASYM].real + 1j * branch[:, BR_B_ASYM].real
+    for end, shunt in ((F_BUS, bcf / 2 / tap ** 2), (T_BUS, bct / 2)):
+        at = branch[opened, end].real.astype(np.int64)
+        np.add.at(bus[:, GS], at, shunt[opened].real * base)
+        np.add.at(bus[:, BS], at, shunt[opened].imag * base)
+    branch[opened, BR_STATUS] = 0
+    Ybus, _, _ = makeYbus(base, bus, branch)
+
+    unearthed = _unearthed(Ybus, bus, branch, base)
+    if np.any(unearthed):
+        bus[unearthed, GS] += base
+        Ybus, _, _ = makeYbus(base, bus, branch)
+    ppci["internal"]["Ybus"] = Ybus
+    ppci["internal"]["unearthed"] = unearthed
+
+
+def _unearthed(Ybus, bus, branch, base):
+    """
+    The buses of the connected parts of a zero-sequence network with no admittance to earth: the
+    shunts at their buses and the branches' charging at both ends, at most UNEARTHED_SHARE of the
+    largest admittance of the part.
+    """
+    n = bus.shape[0]
+    pattern = csr_matrix((np.ones(Ybus.nnz), Ybus.indices, Ybus.indptr), shape=Ybus.shape)
+    _, part = connected_components(pattern, directed=False)
+    stat = branch[:, BR_STATUS].real
+    tap = np.where(branch[:, TAP].real != 0, branch[:, TAP].real, 1.)
+    bcf = stat * (branch[:, BR_G].real + 1j * branch[:, BR_B].real)
+    bct = bcf + stat * (branch[:, BR_G_ASYM].real + 1j * branch[:, BR_B_ASYM].real)
+    to_earth = (bus[:, GS] + 1j * bus[:, BS]) / base
+    to_earth = to_earth.astype(np.complex128)
+    np.add.at(to_earth, branch[:, F_BUS].real.astype(np.int64), bcf / 2 / tap ** 2)
+    np.add.at(to_earth, branch[:, T_BUS].real.astype(np.int64), bct / 2)
+    earthed, largest = np.zeros(part.max(initial=-1) + 1), np.zeros(part.max(initial=-1) + 1)
+    np.maximum.at(earthed, part, np.abs(to_earth))
+    np.maximum.at(largest, part, np.abs(Ybus).max(axis=1).toarray().ravel() if n else np.zeros(0))
+    return earthed[part] <= UNEARTHED_SHARE * largest[part]
 
 
 def _calc_zbus(net, ppci):

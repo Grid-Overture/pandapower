@@ -35,6 +35,7 @@ NO_EARTH_PATH = 1  # a fault to earth where the zero sequence has no path to ear
 SOLVED_AS_2PH = 2  # "2ph-e" where the zero sequence has no path to earth: the "2ph" fault
 ZERO_UNSOLVED = 3  # the zero-sequence network could not be factorized or inverted
 IMPEDANCES_CANCEL = 4  # the sequence impedances in series add up to zero
+ZERO_DATA = 5  # a fault to earth where zero-sequence data are missing or zero (the elements in ppc["zero_missing"])
 # with branch_results and return_all_currents, the faults are solved in groups whose per-fault arrays hold
 # about this many entries (n_bus + n_branch per fault), so that a sweep's memory does not grow with it
 BRANCH_RESULTS_ENTRIES = 1e7

@@ -28,6 +28,8 @@ Input Parameters
 
 \*necessary for executing a power flow calculation.
 
+\*\*\*short-circuit calculation parameter (zero sequence): a shunt with rn_ohm or xn_ohm is an earthing impedance.
+
    
 Electric Model
 =================

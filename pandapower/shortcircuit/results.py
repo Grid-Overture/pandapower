@@ -14,7 +14,7 @@ from pandapower.pypower.idx_bus import BUS_TYPE, BASE_KV, NONE
 from pandapower.results_branch import _copy_switch_results_from_branches
 from pandapower.results import BRANCH_RESULTS_KEYS
 from pandapower.shortcircuit.currents import _phase_currents, NO_EARTH_PATH, SOLVED_AS_2PH, ZERO_UNSOLVED, \
-    IMPEDANCES_CANCEL, _switch_ends
+    IMPEDANCES_CANCEL, ZERO_DATA, _switch_ends
 
 # res_bus_sc.note of each SC_NOTE
 SC_NOTES = {
@@ -22,6 +22,7 @@ SC_NOTES = {
     SOLVED_AS_2PH: "no zero-sequence path to earth: solved as a line-to-line fault",
     ZERO_UNSOLVED: "the zero-sequence network could not be solved",
     IMPEDANCES_CANCEL: "the sequence impedances cancel",
+    ZERO_DATA: "zero-sequence data missing or zero",
 }
 
 
@@ -106,6 +107,8 @@ def _get_bus_results(net, ppc, ppc_0, bus):
         baseZ = ppc_0["bus"][ppc_index, BASE_KV] ** 2 / ppc_0["baseMVA"]
         net.res_bus_sc.loc[net.res_bus_sc["xk0_ohm"]/baseZ > 1e9, "xk0_ohm"] = np.inf
         net.res_bus_sc.loc[net.res_bus_sc["rk0_ohm"]/baseZ > 1e9, "rk0_ohm"] = np.inf
+        # no zero-sequence path to earth: Z(0) infinite, held as inf + 0j (impedance._calc_rx)
+        net.res_bus_sc.loc[np.isinf(net.res_bus_sc["rk0_ohm"]), "xk0_ohm"] = np.inf
     else:
         net.res_bus_sc["ikss_ka"] = ppc["bus"][ppc_index, IKSS1] + ppc["bus"][ppc_index, IKSS2]
         net.res_bus_sc["skss_mw"] = ppc["bus"][ppc_index, SKSS]
@@ -152,7 +155,10 @@ def _get_bus_sequence_results(net, ppc, ppc_index):
     net.res_bus_sc["ike_ka"] = 3 * bus[:, IKSS_SEQ0] if to_earth else np.nan
 
     isolated = bus[:, BUS_TYPE] == NONE
-    note = np.array([SC_NOTES.get(code, "") if code == code else "" for code in bus[:, SC_NOTE]], dtype=object)
+    notes = dict(SC_NOTES)
+    if "zero_missing" in ppc:
+        notes[ZERO_DATA] = "%s: %s" % (SC_NOTES[ZERO_DATA], ppc["zero_missing"])
+    note = np.array([notes.get(code, "") if code == code else "" for code in bus[:, SC_NOTE]], dtype=object)
     if np.all(ppc["bus"][:, BUS_TYPE] == NONE):
         note[:] = "no source in service"
     else:

@@ -50,6 +50,10 @@ def create_transformer(
     oltc: bool = False,
     xn_ohm: float = nan,
     rn_ohm: float = nan,
+    rn_hv_ohm: float = nan,
+    xn_hv_ohm: float = nan,
+    rn_lv_ohm: float = nan,
+    xn_lv_ohm: float = nan,
     tap2_pos: int | float = nan,
     **kwargs,
 ) -> Int:
@@ -92,6 +96,11 @@ def create_transformer(
             changer)
         xn_ohm: reactance of the neutral earthing impedance (Z_N) for short circuit calculation
         rn_ohm: resistance of the neutral earthing impedance (Z_N, e.g. a neutral earthing resistor) for short circuit calculation
+        rn_hv_ohm: resistance of the neutral earthing impedance of the high voltage winding for short circuit
+            calculation; where a winding's neutral impedance is given, it replaces rn_ohm and xn_ohm
+        xn_hv_ohm: reactance of the neutral earthing impedance of the high voltage winding
+        rn_lv_ohm: resistance of the neutral earthing impedance of the low voltage winding
+        xn_lv_ohm: reactance of the neutral earthing impedance of the low voltage winding
         tap2_pos: current tap position of the second tap changer of the transformer. Defaults to the medium position
             (tap2_neutral)
 
@@ -191,6 +200,10 @@ def create_transformer(
     _set_value_if_not_nan(net, index, oltc, "oltc", "trafo", dtype=bool_, default_val=False)
     _set_value_if_not_nan(net, index, xn_ohm, "xn_ohm", "trafo")
     _set_value_if_not_nan(net, index, rn_ohm, "rn_ohm", "trafo")
+    _set_value_if_not_nan(net, index, rn_hv_ohm, "rn_hv_ohm", "trafo")
+    _set_value_if_not_nan(net, index, xn_hv_ohm, "xn_hv_ohm", "trafo")
+    _set_value_if_not_nan(net, index, rn_lv_ohm, "rn_lv_ohm", "trafo")
+    _set_value_if_not_nan(net, index, xn_lv_ohm, "xn_lv_ohm", "trafo")
 
     return index
 
@@ -214,6 +227,10 @@ def create_transformers(
     oltc: bool | Iterable[bool] = False,
     xn_ohm: float | Iterable[float] = nan,
     rn_ohm: float | Iterable[float] = nan,
+    rn_hv_ohm: float | Iterable[float] = nan,
+    xn_hv_ohm: float | Iterable[float] = nan,
+    rn_lv_ohm: float | Iterable[float] = nan,
+    xn_lv_ohm: float | Iterable[float] = nan,
     tap2_pos: int | Iterable[int] | float = nan,
     **kwargs,
 ) -> npt.NDArray[Int]:
@@ -243,6 +260,11 @@ def create_transformers(
         oltc: default False
         xn_ohm: reactance of the neutral earthing impedance (Z_N) for short circuit calculation, default nan
         rn_ohm: resistance of the neutral earthing impedance (Z_N, e.g. a neutral earthing resistor) for short circuit calculation, default nan
+        rn_hv_ohm: resistance of the neutral earthing impedance of the high voltage winding for short circuit
+            calculation; where a winding's neutral impedance is given, it replaces rn_ohm and xn_ohm
+        xn_hv_ohm: reactance of the neutral earthing impedance of the high voltage winding
+        rn_lv_ohm: resistance of the neutral earthing impedance of the low voltage winding
+        xn_lv_ohm: reactance of the neutral earthing impedance of the low voltage winding
         tap2_pos: current tap position of the second tap changer ot the transformer. Defaults to the medium position
             (tap2_neutral), default nan
 
@@ -306,6 +328,10 @@ def create_transformers(
         oltc=oltc,
         xn_ohm=xn_ohm,
         rn_ohm=rn_ohm,
+        rn_hv_ohm=rn_hv_ohm,
+        xn_hv_ohm=xn_hv_ohm,
+        rn_lv_ohm=rn_lv_ohm,
+        xn_lv_ohm=xn_lv_ohm,
         tap2_pos=tap2_pos,
         std_type=std_type,
         **params
@@ -350,6 +376,10 @@ def create_transformer_from_parameters(
     tap_dependency_table: bool = False,
     xn_ohm: float = nan,
     rn_ohm: float = nan,
+    rn_hv_ohm: float = nan,
+    xn_hv_ohm: float = nan,
+    rn_lv_ohm: float = nan,
+    xn_lv_ohm: float = nan,
     tap2_side: HVLVType | None = None,
     tap2_neutral: int | float = nan,
     tap2_max: int | float = nan,
@@ -410,6 +440,11 @@ def create_transformer_from_parameters(
         oltc: (short circuit only)
         xn_ohm: reactance of the neutral earthing impedance (Z_N) for short circuit calculation
         rn_ohm: resistance of the neutral earthing impedance (Z_N, e.g. a neutral earthing resistor) for short circuit calculation
+        rn_hv_ohm: resistance of the neutral earthing impedance of the high voltage winding for short circuit
+            calculation; where a winding's neutral impedance is given, it replaces rn_ohm and xn_ohm
+        xn_hv_ohm: reactance of the neutral earthing impedance of the high voltage winding
+        rn_lv_ohm: resistance of the neutral earthing impedance of the low voltage winding
+        xn_lv_ohm: reactance of the neutral earthing impedance of the low voltage winding
         tap2_side: position of the second tap changer ("hv", "lv")
         tap2_pos: current tap position of the second tap changer of the transformer. Defaults to the medium position
             (tap2_neutral)
@@ -543,6 +578,10 @@ def create_transformer_from_parameters(
     _set_value_if_not_nan(net, index, oltc, "oltc", "trafo", dtype=bool_, default_val=False)
     _set_value_if_not_nan(net, index, xn_ohm, "xn_ohm", "trafo")
     _set_value_if_not_nan(net, index, rn_ohm, "rn_ohm", "trafo")
+    _set_value_if_not_nan(net, index, rn_hv_ohm, "rn_hv_ohm", "trafo")
+    _set_value_if_not_nan(net, index, xn_hv_ohm, "xn_hv_ohm", "trafo")
+    _set_value_if_not_nan(net, index, rn_lv_ohm, "rn_lv_ohm", "trafo")
+    _set_value_if_not_nan(net, index, xn_lv_ohm, "xn_lv_ohm", "trafo")
 
     return index
 
@@ -585,6 +624,10 @@ def create_transformers_from_parameters(  # index missing ?
     tap_dependency_table: bool | Iterable[bool] = False,
     xn_ohm: float | Iterable[float] = nan,
     rn_ohm: float | Iterable[float] = nan,
+    rn_hv_ohm: float | Iterable[float] = nan,
+    xn_hv_ohm: float | Iterable[float] = nan,
+    rn_lv_ohm: float | Iterable[float] = nan,
+    xn_lv_ohm: float | Iterable[float] = nan,
     tap2_side: HVLVType | Iterable[str] | None = None,
     tap2_neutral: int | Iterable[int] | float = nan,
     tap2_max: int | Iterable[int] | float = nan,
@@ -645,6 +688,11 @@ def create_transformers_from_parameters(  # index missing ?
         oltc: (short circuit only)
         xn_ohm: reactance of the neutral earthing impedance (Z_N) for short circuit calculation
         rn_ohm: resistance of the neutral earthing impedance (Z_N, e.g. a neutral earthing resistor) for short circuit calculation
+        rn_hv_ohm: resistance of the neutral earthing impedance of the high voltage winding for short circuit
+            calculation; where a winding's neutral impedance is given, it replaces rn_ohm and xn_ohm
+        xn_hv_ohm: reactance of the neutral earthing impedance of the high voltage winding
+        rn_lv_ohm: resistance of the neutral earthing impedance of the low voltage winding
+        xn_lv_ohm: reactance of the neutral earthing impedance of the low voltage winding
         tap2_side: position of the second tap changer ("hv", "lv")
         tap2_pos: current tap position of the second tap changer of the transformer. Defaults to the medium position
             (tap2_neutral)
@@ -717,6 +765,10 @@ def create_transformers_from_parameters(  # index missing ?
     _add_to_entries_if_not_nan(net, "trafo", entries, index, "pt_percent", pt_percent)
     _add_to_entries_if_not_nan(net, "trafo", entries, index, "xn_ohm", xn_ohm)
     _add_to_entries_if_not_nan(net, "trafo", entries, index, "rn_ohm", rn_ohm)
+    _add_to_entries_if_not_nan(net, "trafo", entries, index, "rn_hv_ohm", rn_hv_ohm)
+    _add_to_entries_if_not_nan(net, "trafo", entries, index, "xn_hv_ohm", xn_hv_ohm)
+    _add_to_entries_if_not_nan(net, "trafo", entries, index, "rn_lv_ohm", rn_lv_ohm)
+    _add_to_entries_if_not_nan(net, "trafo", entries, index, "xn_lv_ohm", xn_lv_ohm)
 
     _add_to_entries_if_not_nan(net, "trafo", entries, index, "tap2_side", tap2_side, dtype=str)
     _add_to_entries_if_not_nan(net, "trafo", entries, index, "tap2_neutral", tap2_neutral)

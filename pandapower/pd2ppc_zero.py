@@ -81,6 +81,8 @@ def _pd2ppc_zero(net, k_st, sequence=0):
     _build_vsc_ppc(net, ppc, "sc")  # needed for shape reasons
     _add_gen_sc_impedance_zero(net, ppc)
     _add_ext_grid_sc_impedance_zero(net, ppc)
+    if net["_options"]["mode"] == "sc":
+        _add_shunt_sc_impedance_zero(net, ppc)
     _build_branch_ppc_zero(net, ppc, k_st)
     _build_branch_dc_ppc(net, ppc)  # needed for shape reasons
 
@@ -198,6 +200,10 @@ def _add_trafo_sc_impedance_zero(net, ppc, trafo_df=None, k_st=None):
             if np.abs(trafos["vk0_percent"].values.astype(float)).max() > 1e-8
             else trafos["vk_percent"].values.astype(float)
         )
+        if mode == "sc":
+            # in the short circuit, per transformer: its own vk0_percent, or its vk_percent where it is 0,
+            # whatever the other transformers of its vector group have
+            vk0_percent = _own_or_positive(trafos, "vk0_percent", "vk_percent")
         # Just put pos seq parameter if zero seq parameter is zero
         if "vkr0_percent" not in trafos:
             raise ValueError(
@@ -209,6 +215,8 @@ def _add_trafo_sc_impedance_zero(net, ppc, trafo_df=None, k_st=None):
             if np.abs(trafos["vkr0_percent"].values.astype(float)).max() > 1e-8
             else trafos["vkr_percent"].values.astype(float)
         )
+        if mode == "sc":
+            vkr0_percent = _own_or_positive(trafos, "vkr0_percent", "vkr_percent")
         lv_buses = trafos["lv_bus"].values.astype(np.int64)
         hv_buses = trafos["hv_bus"].values.astype(np.int64)
         lv_buses_ppc = bus_lookup[lv_buses]
@@ -287,6 +295,9 @@ def _add_trafo_sc_impedance_zero(net, ppc, trafo_df=None, k_st=None):
         rn_ohm = (trafos["rn_ohm"].fillna(0).values
                    if "rn_ohm" in trafos.columns else np.zeros_like(xn_ohm))
         zn_ohm = rn_ohm + 1j * xn_ohm
+        zn_lv_ohm = np.zeros(len(trafos), dtype=np.complex128)
+        if mode == "sc":
+            zn_ohm, zn_lv_ohm = _neutral_per_winding(trafos, vector_group, zn_ohm)
         k_st_tr = trafos["k_st"].fillna(1).values
 
         if mode == "sc":  # or trafo_model == "pi":
@@ -314,13 +325,10 @@ def _add_trafo_sc_impedance_zero(net, ppc, trafo_df=None, k_st=None):
         # per-unit base via that winding's bus voltage. Added after the IEC
         # transformer correction factor kt (the NER is not part of the
         # transformer impedance and must not be scaled by kt).
-        _earthed_hv = ("ynd", "yny", "ynyn", "znyn", "znd", "zny", "zd")
         _zigzag = ("znyn", "znd", "zny", "zd")
         zn_pu = np.zeros(len(trafos), dtype=np.complex128)
-        if np.any(np.abs(zn_ohm) > 0) and vector_group.lower() in (
-                "dyn", "ynd", "yyn", "ynyn", "yny", "yzn",
-                "znyn", "znd", "zny", "zd"):
-            vn_earth = vn_bus_hv if vector_group.lower() in _earthed_hv else vn_bus_lv
+        if np.any(np.abs(zn_ohm) > 0) and vector_group.lower() in EARTHED_NEUTRAL:
+            vn_earth = vn_bus_hv if vector_group.lower() in EARTHED_HV else vn_bus_lv
             zn_pu = 3 * zn_ohm / ((vn_earth ** 2) / net.sn_mva)
             # Ordinary earthed-star groups: add 3*Z_N in series with z0_k here.
             # Zigzag groups place 3*Z_N at the star-point node in their own branch
@@ -448,6 +456,8 @@ def _add_trafo_sc_impedance_zero(net, ppc, trafo_df=None, k_st=None):
             # ZNy) has no LV zero-sequence path.
             if vector_group.lower() == "znyn":
                 z0_lv = z0_mag + (1.0 - si0_hv_partial) * z0_leak
+                # the star's own neutral impedance (rn_lv_ohm, xn_lv_ohm), 3 Z_N in series
+                z0_lv = z0_lv + 3 * zn_lv_ohm / ((vn_bus_lv ** 2) / net.sn_mva)
                 ys_lv = (ppc["baseMVA"] * in_service.values / z0_lv).astype(complex)
                 np.add.at(ppc["bus"][:, GS], lv_buses_ppc, ys_lv.real)
                 np.add.at(ppc["bus"][:, BS], lv_buses_ppc, ys_lv.imag)
@@ -474,22 +484,121 @@ def _add_trafo_sc_impedance_zero(net, ppc, trafo_df=None, k_st=None):
     del net.trafo["_ppc_idx"]
 
 
+def _own_or_positive(trafos, zero_column, positive_column):
+    """Each transformer's zero-sequence value, or its positive-sequence one where the former is 0."""
+    zero = trafos[zero_column].values.astype(float)
+    return np.where(np.abs(zero) > 1e-8, zero, trafos[positive_column].values.astype(float))
+
+
+# the neutral impedance of each winding of a trafo, in ohms
+NEUTRAL_PER_WINDING = ("rn_hv_ohm", "xn_hv_ohm", "rn_lv_ohm", "xn_lv_ohm")
+# the vector groups whose neutral impedance (rn_ohm, xn_ohm) pandapower adds, and of them those whose
+# earthed winding is the high-voltage one (the others: the low-voltage one)
+EARTHED_NEUTRAL = ("dyn", "ynd", "yyn", "ynyn", "yny", "yzn", "znyn", "znd", "zny", "zd")
+EARTHED_HV = ("ynd", "yny", "ynyn", "znyn", "znd", "zny", "zd")
+
+
+def _neutral_per_winding(trafos, vector_group, zn_ohm):
+    """
+    (The neutral impedance pandapower places on the earthed winding, the one of a ZNyn's star) of
+    each transformer, in ohms: where a row gives the neutral impedance of each winding (rn_hv_ohm,
+    xn_hv_ohm, rn_lv_ohm, xn_lv_ohm), that of its earthed winding; a YNyn's two in series on the
+    high-voltage side, the low-voltage one referred by the rated ratio. Elsewhere rn_ohm and xn_ohm.
+    """
+    zn_lv_ohm = np.zeros(len(trafos), dtype=np.complex128)
+    if not any(c in trafos.columns for c in NEUTRAL_PER_WINDING):
+        return zn_ohm, zn_lv_ohm
+    given = np.zeros(len(trafos), dtype=bool)
+    for column in NEUTRAL_PER_WINDING:
+        if column in trafos.columns:
+            given |= trafos[column].notna().values
+    hv = _ohm(trafos, "rn_hv_ohm") + 1j * _ohm(trafos, "xn_hv_ohm")
+    lv = _ohm(trafos, "rn_lv_ohm") + 1j * _ohm(trafos, "xn_lv_ohm")
+    group = vector_group.lower()
+    if group == "ynyn":
+        folded = hv + lv * np.square(trafos.vn_hv_kv.values / trafos.vn_lv_kv.values)
+    elif group in EARTHED_HV:
+        folded = hv
+    else:
+        folded = lv
+    if group == "znyn":
+        zn_lv_ohm = np.where(given, lv, 0)
+    return np.where(given, folded, zn_ohm), zn_lv_ohm
+
+
+def _earthed(gen):
+    """Whether each generator's star point is earthed (the column earthed); not earthed where not given."""
+    if "earthed" not in gen.columns:
+        return np.zeros(len(gen), dtype=bool)
+    return np.array([e is not None and e == e and bool(e) for e in gen["earthed"].values], dtype=bool)
+
+
+def _ohm(df, column):
+    """A column in ohms, 0 where it is not given."""
+    return df[column].fillna(0).values.astype(float) if column in df.columns else np.zeros(len(df))
+
+
 def _add_gen_sc_impedance_zero(net, ppc):
+    """
+    The generators earthed at their star point, as an admittance to earth of K_G Z(0)G + 3 Z_N
+    (IEC 60909-0:2001, 3.6.1, eq. 20: K_G corrects Z(0)G, not the impedance between the neutral
+    and earth), with K_G of eq. 18 as for the positive sequence. A generator not earthed has no
+    zero-sequence path to earth.
+    """
     mode = net["_options"]["mode"]
     if mode == "pf_3ph":
         return
 
-    eg = net["gen"][net._is_elements["gen"]]
-    if len(eg) == 0:
+    gen = net["gen"][net._is_elements["gen"]]
+    gen = gen[_earthed(gen)]
+    if len(gen) == 0:
         return
-    eg_buses = eg.bus.values
     bus_lookup = net["_pd2ppc_lookups"]["bus"]
-    eg_buses_ppc = bus_lookup[eg_buses]
+    gen_buses_ppc = bus_lookup[gen.bus.values]
 
-    y0_gen = 1 / (1e3 + 1e3 * 1j)
-    # buses, gs, bs = aux._sum_by_group(eg_buses_ppc, y0_gen.real, y0_gen.imag)
-    ppc["bus"][eg_buses_ppc, GS] += y0_gen.real
-    ppc["bus"][eg_buses_ppc, BS] += y0_gen.imag
+    vn_net = net.bus.loc[gen.bus.values, "vn_kv"].values
+    pg_percent = np.nan_to_num(gen.pg_percent.values) if "pg_percent" in gen.columns else 0.
+    sin_phi_gen = np.sqrt(np.clip(1 - gen.cos_phi.values ** 2, 0, None))
+    cmax = ppc["bus"][gen_buses_ppc, C_MAX]
+    kg = vn_net / (gen.vn_kv.values * (1 + pg_percent / 100)) * cmax / (1 + gen.xdss_pu.values * sin_phi_gen)
+    # a generator whose K_G cannot be calculated is not corrected, as in the positive sequence
+    kg = np.where(np.isfinite(kg), kg, 1.)
+
+    z0_ohm = (kg * (_ohm(gen, "r0_ohm") + 1j * _ohm(gen, "x0_ohm")) +
+              3 * (_ohm(gen, "rn_ohm") + 1j * _ohm(gen, "xn_ohm")))
+    # an admittance to earth in MW and Mvar at 1 pu, as GS and BS hold it
+    y0 = np.square(ppc["bus"][gen_buses_ppc, BASE_KV]) / z0_ohm
+    buses, gs, bs = _sum_by_group(gen_buses_ppc, y0.real, y0.imag)
+    ppc["bus"][buses, GS] += gs
+    ppc["bus"][buses, BS] += bs
+
+
+def _add_shunt_sc_impedance_zero(net, ppc):
+    """
+    The earthing impedances, shunts with rn_ohm or xn_ohm: an admittance to earth of 3 (R + jX) in
+    the zero sequence, at their bus, without correction factor (open in the positive and the negative
+    sequence, where the short circuit neglects shunts).
+    """
+    shunt = net["shunt"]
+    if not len(shunt) or ("rn_ohm" not in shunt.columns and "xn_ohm" not in shunt.columns):
+        return
+    shunt = shunt[net._is_elements["shunt"]]
+    given = np.zeros(len(shunt), dtype=bool)
+    for column in ("rn_ohm", "xn_ohm"):
+        if column in shunt.columns:
+            given |= shunt[column].notna().values
+    z0_ohm = 3 * (_ohm(shunt, "rn_ohm") + 1j * _ohm(shunt, "xn_ohm"))
+    # one of no impedance makes the faults to earth not computed where it is energized
+    # (_missing_zero_sequence_data); elsewhere it changes nothing
+    given &= z0_ohm != 0
+    shunt, z0_ohm = shunt[given], z0_ohm[given]
+    if not len(shunt):
+        return
+    buses_ppc = net["_pd2ppc_lookups"]["bus"][shunt.bus.values]
+    y0 = np.square(ppc["bus"][buses_ppc, BASE_KV]) / z0_ohm
+    buses, gs, bs = _sum_by_group(buses_ppc, y0.real, y0.imag)
+    ppc["bus"][buses, GS] += gs
+    ppc["bus"][buses, BS] += bs
 
 
 def _add_ext_grid_sc_impedance_zero(net, ppc):
@@ -541,9 +650,10 @@ def _add_ext_grid_sc_impedance_zero(net, ppc):
     r0_grid = net.ext_grid[is_egs]["r0x0_%s" % case].values * x0_grid
     y0_grid = 1 / (r0_grid + x0_grid * 1j)
 
+    # added to what other elements put at the same bus (an earthed generator, an earthing impedance)
     buses, gs, bs = _sum_by_group(eg_buses_ppc, y0_grid.real, y0_grid.imag)
-    ppc["bus"][buses, GS] = gs
-    ppc["bus"][buses, BS] = bs
+    ppc["bus"][buses, GS] += gs
+    ppc["bus"][buses, BS] += bs
 
 
 def _add_line_sc_impedance_zero(net, ppc):

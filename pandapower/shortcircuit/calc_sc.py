@@ -13,15 +13,16 @@ from scipy.sparse.linalg import factorized
 from pandapower.auxiliary import _clean_up, _add_ppc_options, _add_sc_options, _add_auxiliary_elements
 from pandapower.pd2ppc_zero import _pd2ppc_zero
 from pandapower.pypower.idx_brch_sc import K_ST
-from pandapower.pypower.idx_bus_sc import R_EQUIV, X_EQUIV
+from pandapower.pypower.idx_bus_sc import R_EQUIV, X_EQUIV, SC_NOTE
 from pandapower.results import _copy_results_ppci_to_ppc, BRANCH_RESULTS_KEYS
 from pandapower.results import init_results
 from pandapower.shortcircuit.currents import _calc_ikss, \
     _calc_ikss_1ph, _calc_ip, _calc_ith, _calc_branch_currents, _calc_branch_currents_complex, \
-    _calc_branch_sequences, _chosen_branch_rows, _fault_groups
-from pandapower.shortcircuit.impedance import _calc_zbus, _calc_ybus, _calc_rx, _inverse
+    _calc_branch_sequences, _chosen_branch_rows, _fault_groups, ZERO_DATA
+from pandapower.shortcircuit.impedance import _calc_zbus, _calc_ybus, _calc_ybus_zero, _calc_rx, _inverse
 from pandapower.shortcircuit.kappa import _add_kappa_to_ppc
-from pandapower.shortcircuit.ppc_conversion import _init_ppc, _create_k_updated_ppci, _get_is_ppci_bus
+from pandapower.shortcircuit.ppc_conversion import _init_ppc, _create_k_updated_ppci, _get_is_ppci_bus, \
+    _missing_zero_sequence_data
 from pandapower.shortcircuit.results import _extract_results, _copy_result_to_ppci_orig
 
 import logging
@@ -350,10 +351,15 @@ def _calc_sc_1ph(net, bus):
     _add_auxiliary_elements(net)
     # pos. seq bus impedance
     ppc, ppci = _init_ppc(net)
-    if not ppci["bus"].shape[0]:
-        # no source in service: nothing to solve, every bus is not computed
-        ppc_0, _ = _pd2ppc_zero(net, ppc['branch'][:, K_ST])
-        _extract_results(net, ppc, ppc_0, bus=bus)
+    zero_missing = _missing_zero_sequence_data(net) if ppci["bus"].shape[0] else ""
+    if not ppci["bus"].shape[0] or zero_missing:
+        # no source in service, or zero-sequence data missing or zero anywhere in the calculation:
+        # nothing to solve, every bus is not computed
+        if zero_missing:
+            logger.warning("faults to earth not computed: zero-sequence data missing or zero: %s" % zero_missing)
+            ppc["bus"][:, SC_NOTE] = ZERO_DATA
+            ppc["zero_missing"] = zero_missing
+        _extract_results(net, ppc, ppc, bus=bus)
         _clean_up(net)
         return
     # Create k updated ppci
@@ -363,7 +369,7 @@ def _calc_sc_1ph(net, bus):
 
     # zero seq bus impedance
     ppc_0, ppci_0 = _pd2ppc_zero(net, ppc['branch'][:, K_ST])
-    _calc_ybus(ppci_0)
+    _calc_ybus_zero(ppci_0)
 
     if net["_options"]["inverse_y"]:
         _calc_zbus(net, ppci)

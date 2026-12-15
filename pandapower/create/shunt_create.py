@@ -39,6 +39,8 @@ def create_shunt(
     id_characteristic_table: int | None = None,
     in_service: bool = True,
     index: Int | None = None,
+    rn_ohm: float = np.nan,
+    xn_ohm: float = np.nan,
     **kwargs,
 ) -> Int:
     """
@@ -65,6 +67,10 @@ def create_shunt(
         in_service: True for in_service or False for out of service
         index: force a specified ID if it is available. If None, the index one higher than the highest already existing
             index is selected.
+        rn_ohm: resistance of an earthing impedance (neutral reactor or resistor) in ohm: for short circuit
+            calculation, a shunt with rn_ohm or xn_ohm is an admittance to earth of 1 / (3 (R + jX)) in the zero
+            sequence (0 where one of them is not given)
+        xn_ohm: reactance of an earthing impedance in ohm
 
     Returns:
         index: the unique ID of the created shunt
@@ -95,6 +101,8 @@ def create_shunt(
     _set_entries(net, "shunt", index, entries=entries)
 
     _set_value_if_not_nan(net, index, id_characteristic_table, "id_characteristic_table", "shunt", dtype="Int64")
+    _set_value_if_not_nan(net, index, rn_ohm, "rn_ohm", "shunt")
+    _set_value_if_not_nan(net, index, xn_ohm, "xn_ohm", "shunt")
 
     return index
 
