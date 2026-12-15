@@ -14,7 +14,7 @@ from pandapower.build_branch import get_trafo_values, _transformer_correction_fa
     _calculate_sc_voltages_of_equivalent_transformers_zero_sequence
 from pandapower.build_bus import _keep_sc_admittance
 from pandapower.pypower.idx_bus import GS, BS, BASE_KV, BUS_TYPE, NONE
-from pandapower.pypower.idx_brch import BR_X, BR_R, T_BUS, F_BUS
+from pandapower.pypower.idx_brch import BR_X, BR_R, T_BUS, F_BUS, BR_STATUS
 from pandapower.pypower.idx_bus_sc import C_MAX, K_G, K_SG, V_G, \
     PS_TRAFO_IX, GS_P, BS_P, KAPPA, GS_GEN, BS_GEN
 from pandapower.pypower.idx_brch_sc import K_T, K_ST
@@ -74,19 +74,24 @@ OPEN_VECTOR_GROUPS = ("yy", "yd", "dy", "dd")
 def _missing_zero_sequence_data(net, ppc):
     """
     The elements in service at an energized bus (a trafo3w: with its star point energized, from any
-    side) whose zero-sequence data, needed for the faults to earth, are missing (a column absent or
-    NaN) or give a zero-sequence impedance of zero, as a text
-    "line 3 (r0_ohm_per_km, x0_ohm_per_km: zero); ext_grid 0 (x0x_max: missing)"; "" where there
-    are none. The zero-sequence admittance matrix cannot hold a branch or an admittance to earth of
-    no impedance, nor a NaN.
+    side; a line, impedance or trafo: from either end, see below) whose zero-sequence data, needed for
+    the faults to earth, are missing (a column absent or NaN) or give a zero-sequence impedance of
+    zero, as a text "line 3 (r0_ohm_per_km, x0_ohm_per_km: zero); ext_grid 0 (x0x_max: missing)"; ""
+    where there are none. The zero-sequence admittance matrix cannot hold a branch or an admittance to
+    earth of no impedance, nor a NaN.
+
+    A line, impedance or trafo energized at its to or lv bus alone is checked where the zero sequence
+    holds it. Where it does not (its own switch open, or a trafo or impedance whose other bus is out of
+    service) its values change nothing, and only a column absent from the table is missing.
     """
     case = net._options["case"]
     energized = net._is_elements_final["bus_is_idx"]
     found = []
 
-    def check(table, at, columns, rows=None, zero=None, zero_columns=None):
+    def check(table, at, columns, rows=None, zero=None, zero_columns=None, other=None, held=False):
         # at: the column of the bus that has to be energized, None where rows says it
         # columns: the columns every row needs, or a function of the row giving them
+        # other: the column of a branch's other bus; energized there alone, its values count where held
         df = net[table]
         if not len(df):
             return
@@ -95,12 +100,17 @@ def _missing_zero_sequence_data(net, ppc):
             selected = selected & np.isin(df[at].values, energized)
         if rows is not None:
             selected &= rows
+        values_count = selected
+        if other is not None:
+            from_other = df.in_service.values.astype(bool) & np.isin(df[other].values, energized)
+            values_count = selected | (from_other & held)
+            selected = selected | from_other
         for k in np.flatnonzero(selected):
             needed = columns(k) if callable(columns) else columns
-            absent = [c for c in needed if c not in df.columns or pd.isna(df[c].values[k])]
+            absent = [c for c in needed if c not in df.columns or (values_count[k] and pd.isna(df[c].values[k]))]
             if absent:
                 found.append("%s %s (%s: missing)" % (table, df.index[k], ", ".join(absent)))
-            elif zero is not None and zero(k):
+            elif zero is not None and values_count[k] and zero(k):
                 found.append("%s %s (%s: zero)" % (table, df.index[k], ", ".join(zero_columns(k))))
 
     def column(table, name, default=np.nan):
@@ -115,7 +125,8 @@ def _missing_zero_sequence_data(net, ppc):
     line_r0, line_x0 = column("line", "r0_ohm_per_km"), column("line", "x0_ohm_per_km")
     check("line", "from_bus", ["r0_ohm_per_km", "x0_ohm_per_km", "c0_nf_per_km"],
           zero=lambda k: line_r0[k] == 0 and line_x0[k] == 0,
-          zero_columns=lambda k: ["r0_ohm_per_km", "x0_ohm_per_km"])
+          zero_columns=lambda k: ["r0_ohm_per_km", "x0_ohm_per_km"],
+          other="to_bus", held=_energized_branches(net, ppc, "line"))
 
     impedance = {c: column("impedance", c) for c in ("rft0_pu", "xft0_pu", "rtf0_pu", "xtf0_pu")}
     check("impedance", "from_bus", ["rft0_pu", "xft0_pu", "rtf0_pu", "xtf0_pu", "gf0_pu", "bf0_pu", "gt0_pu",
@@ -123,11 +134,15 @@ def _missing_zero_sequence_data(net, ppc):
           zero=lambda k: (impedance["rft0_pu"][k] == 0 and impedance["xft0_pu"][k] == 0) or
           (impedance["rtf0_pu"][k] == 0 and impedance["xtf0_pu"][k] == 0),
           zero_columns=lambda k: ["rft0_pu", "xft0_pu"] if impedance["rft0_pu"][k] == impedance["xft0_pu"][k] == 0
-          else ["rtf0_pu", "xtf0_pu"])
+          else ["rtf0_pu", "xtf0_pu"], other="to_bus")
 
     groups = vector_groups("trafo")
+    # the zero sequence earths the lv bus by a ZNyn's star whatever its branch is, and cannot hold a NaN there
+    nan_star = (groups == "znyn") & np.any([np.isnan(column("trafo", c)) for c in (
+        "mag0_percent", "mag0_rx", "si0_hv_partial")], axis=0)
     check("trafo", "hv_bus", lambda k: ["vector_group"] if groups[k] in ("", *OPEN_VECTOR_GROUPS) else
-          ["vector_group", "vk0_percent", "vkr0_percent", "mag0_percent", "mag0_rx", "si0_hv_partial"])
+          ["vector_group", "vk0_percent", "vkr0_percent", "mag0_percent", "mag0_rx", "si0_hv_partial"],
+          other="lv_bus", held=_energized_branches(net, ppc, "trafo") | nan_star)
 
     # a trafo3w with an earthed winding needs its zero-sequence pairs, and a star leg of zero impedance on an
     # earthed or delta winding is refused; one with a zigzag winding is not held (_zero_sequence_not_held)
@@ -165,6 +180,20 @@ def _missing_zero_sequence_data(net, ppc):
 
     more = len(found) - NAMED_ELEMENTS
     return "; ".join(found[:NAMED_ELEMENTS]) + (" and %d more" % more if more > 0 else "")
+
+
+def _energized_branches(net, ppc, table):
+    """
+    Whether each element of a branch table (line, impedance or trafo) is a branch of the calculation: in
+    service and energized at both ends, an end behind an open switch, or a line's at a bus out of service,
+    being its auxiliary bus.
+    """
+    if not len(net[table]):
+        return np.zeros(0, dtype=bool)
+    f, t = net["_pd2ppc_lookups"]["branch"][table]
+    branch = ppc["branch"][f:t].real
+    ends = ppc["bus"][branch[:, [F_BUS, T_BUS]].astype(np.int64), BUS_TYPE]
+    return (branch[:, BR_STATUS] == 1) & np.all(ends != NONE, axis=1)
 
 
 def _energized_stars(net, ppc):
