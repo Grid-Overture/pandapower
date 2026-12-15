@@ -7,8 +7,8 @@ and Energy System Technology (IEE), Kassel. All rights reserved.
 """
 
 import math
+import re
 import numpy as np
-from itertools import product
 
 from pandapower.auxiliary import _select_is_elements_numba, _sum_by_group
 from pandapower.pypower.idx_bus_dc import DC_NONE, DC_BUS_TYPE
@@ -728,7 +728,20 @@ def _add_impedance_sc_impedance_zero(net, ppc):
 
 
 def _add_trafo3w_sc_impedance_zero(net, ppc):
-    # TODO Roman: check this/expand this
+    """
+    The zero sequence of each trafo3w by the connection of its windings (vector_group: hv, mv, lv, see
+    _trafo3w_windings), on its three legs around the star bus, each winding's model in the star equivalent
+    (the arrangements of IEC TR 60909-4, table 1):
+
+    - an earthed star (YN): its leg joins its bus to the star, in series with 3 Z_N, the winding's neutral
+      impedance (rn_hv_ohm, xn_hv_ohm, rn_mv_ohm, xn_mv_ohm, rn_lv_ohm, xn_lv_ohm; 0 where not given), in per
+      unit on its bus's voltage and without K_T (IEC 60909-0:2001, 3.3.3);
+    - a delta (D): its leg is open at its bus and closed to earth inside the transformer, an admittance to
+      earth at the star;
+    - an unearthed star (Y): its leg is open.
+
+    A trafo3w without an earthed winding has every leg open.
+    """
     branch_lookup = net["_pd2ppc_lookups"]["branch"]
     if "trafo3w" not in branch_lookup:
         return
@@ -746,144 +759,60 @@ def _add_trafo3w_sc_impedance_zero(net, ppc):
         net, ppc, trafo_df, sequence=0
     )
 
-    # Y0y0d5,  YN0y0d5,  Y0yn0d5,  YN0yn0d5, Y0y0y0, Y0d5d5,
-    # YN0d5d5,  Y0d5y0,  Y0y0d11  und  D0d0d0
+    t3 = net.trafo3w
+    windings = []
+    for vector_group in t3.vector_group.values:
+        found = _trafo3w_windings(vector_group)
+        if found is None:
+            raise UserWarning(f"{vector_group} not supported yet for trafo3w!")
+        # a zigzag winding is not held: the short circuit's check refuses it where it is in service and
+        # energized (_zero_sequence_not_held); elsewhere it carries nothing, as an open winding
+        windings.append(tuple(OPEN if role == ZIGZAG else role for role in found))
+    # each leg's role, in the order of the legs: the hv legs of every trafo3w, then the mv legs, then the lv legs
+    roles = np.array(windings, dtype=object).reshape(len(t3), 3).T.ravel()
+    earthed = np.tile([EARTHED_STAR in w for w in windings], 3)
+    leg = r + 1j * x
 
-    #
-    # already implemented:
-    #   YNyd
-    #   YYnd
-    #   YNynd
-    #   YNdd
-    # not relevant (for 1ph):
-    #   Yyy
-    #   Ydd
-    #   Ydy
-    #   Yyd
-    #   Ddd
+    # an earthed star's leg in series with 3 Z_N, on the voltage of its own bus
+    neutral = np.concatenate([_ohm(t3, "rn_%s_ohm" % side) + 1j * _ohm(t3, "xn_%s_ohm" % side)
+                              for side in ("hv", "mv", "lv")])
+    own_bus = bus_lookup[np.concatenate([t3.hv_bus.values, t3.mv_bus.values, t3.lv_bus.values]).astype(np.int64)]
+    star_leg = leg + 3 * neutral * ppc["baseMVA"] / np.square(ppc["bus"][own_bus, BASE_KV].real)
+
+    # a delta's leg as an admittance to earth at the star, as the star sees it: the hv leg's star is its to end
+    # (Ytt = Ys), the mv and lv legs' star their from end, behind the ratio (Yff = Ys / tap^2)
+    delta = (roles == DELTA) & earthed & in_service.astype(bool)
+    tap = np.where(np.arange(len(roles)) < len(t3), 1., np.real(ratio))
+    stars = bus_lookup[np.asarray(net["_pd2ppc_lookups"]["aux"]["trafo3w"], dtype=np.int64)]
+    if np.any(delta):
+        y = ppc["baseMVA"] / (leg[delta] * np.square(tap[delta]))
+        buses, gs, bs = _sum_by_group(np.tile(stars, 3)[delta], y.real, y.imag)
+        ppc["bus"][buses, GS] += gs
+        ppc["bus"][buses, BS] += bs
 
     BIG_NUMBER = 1e20 * ppc["baseMVA"]
-
-    n_t3 = net.trafo3w.shape[0]
-    for t3_ix in np.arange(n_t3):
-        t3 = net.trafo3w.iloc[t3_ix, :]
-
-        if t3.vector_group.lower() in {"".join(vg) for vg in product("dy", repeat=3)}:
-            x[[t3_ix, t3_ix + n_t3, t3_ix + n_t3 * 2]] = BIG_NUMBER
-            r[[t3_ix, t3_ix + n_t3, t3_ix + n_t3 * 2]] = BIG_NUMBER
-        elif t3.vector_group.lower() == "ynyd":
-            # Correction for YNyd
-            # z3->y3
-            ys = ppc["baseMVA"] / (
-                (x[t3_ix + n_t3 * 2] * 1j + r[t3_ix + n_t3 * 2])
-                * ratio[t3_ix + n_t3 * 2] ** 2
-            )
-            aux_bus = bus_lookup[lv_bus[t3_ix]]
-            ppc["bus"][aux_bus, BS] += ys.imag
-            ppc["bus"][aux_bus, GS] += ys.real
-
-            # Set y2/y3 to almost 0 to avoid isolated bus
-            x[[t3_ix + n_t3, t3_ix + n_t3 * 2]] = BIG_NUMBER
-            r[[t3_ix + n_t3, t3_ix + n_t3 * 2]] = BIG_NUMBER
-        elif t3.vector_group.lower() == "yndy":
-            # Correction for YNyd
-            # z3->y3
-            ys = ppc["baseMVA"] / (
-                (x[t3_ix + n_t3] * 1j + r[t3_ix + n_t3]) * ratio[t3_ix + n_t3] ** 2
-            )
-            aux_bus = bus_lookup[lv_bus[t3_ix]]
-            ppc["bus"][aux_bus, BS] += ys.imag
-            ppc["bus"][aux_bus, GS] += ys.real
-
-            # Set y2/y3 to almost 0 to avoid isolated bus
-            x[[t3_ix + n_t3, t3_ix + n_t3 * 2]] = BIG_NUMBER
-            r[[t3_ix + n_t3, t3_ix + n_t3 * 2]] = BIG_NUMBER
-        elif t3.vector_group.lower() == "yynd":
-            # z3->y3
-            ys = ppc["baseMVA"] / (
-                (x[t3_ix + n_t3 * 2] * 1j + r[t3_ix + n_t3 * 2])
-                * ratio[t3_ix + n_t3 * 2] ** 2
-            )
-            aux_bus = bus_lookup[lv_bus[t3_ix]]
-            ppc["bus"][aux_bus, BS] += ys.imag
-            ppc["bus"][aux_bus, GS] += ys.real
-
-            # Set y1/y3 to almost 0 to avoid isolated bus
-            x[[t3_ix, t3_ix + n_t3 * 2]] = BIG_NUMBER
-            r[[t3_ix, t3_ix + n_t3 * 2]] = BIG_NUMBER
-        elif t3.vector_group.lower() == "ydyn":
-            # z3->y3
-            ys = ppc["baseMVA"] / (
-                (x[t3_ix + n_t3] * 1j + r[t3_ix + n_t3]) * ratio[t3_ix + n_t3] ** 2
-            )
-            aux_bus = bus_lookup[lv_bus[t3_ix]]
-            ppc["bus"][aux_bus, BS] += ys.imag
-            ppc["bus"][aux_bus, GS] += ys.real
-
-            # Set y1/y3 to almost 0 to avoid isolated bus
-            x[[t3_ix, t3_ix + n_t3]] = BIG_NUMBER
-            r[[t3_ix, t3_ix + n_t3]] = BIG_NUMBER
-        elif t3.vector_group.lower() == "ynynd":
-            # z3->y3
-            ys = ppc["baseMVA"] / (
-                (x[t3_ix + n_t3 * 2] * 1j + r[t3_ix + n_t3 * 2])
-                * ratio[t3_ix + n_t3 * 2] ** 2
-            )
-            aux_bus = bus_lookup[lv_bus[t3_ix]]
-            ppc["bus"][aux_bus, BS] += ys.imag
-            ppc["bus"][aux_bus, GS] += ys.real
-
-            # Set y3 to almost 0 to avoid isolated bus
-            x[t3_ix + n_t3 * 2] = BIG_NUMBER
-            r[t3_ix + n_t3 * 2] = BIG_NUMBER
-        elif t3.vector_group.lower() == "yndyn":
-            # z3->y3
-            ys = ppc["baseMVA"] / (
-                (x[t3_ix + n_t3] * 1j + r[t3_ix + n_t3]) * ratio[t3_ix + n_t3] ** 2
-            )
-            aux_bus = bus_lookup[lv_bus[t3_ix]]
-            ppc["bus"][aux_bus, BS] += ys.imag
-            ppc["bus"][aux_bus, GS] += ys.real
-
-            # Set y3 to almost 0 to avoid isolated bus
-            x[t3_ix + n_t3] = BIG_NUMBER
-            r[t3_ix + n_t3] = BIG_NUMBER
-        elif t3.vector_group.lower() == "yndd":
-            # Correction for YNdd
-            # z3->y3
-            # we need a shunt impedance for both "delta" windings -> ys1, ys2
-            ys1 = ppc["baseMVA"] / (
-                (x[t3_ix + n_t3] * 1j + r[t3_ix + n_t3]) * ratio[t3_ix + n_t3] ** 2
-            )
-            ys2 = ppc["baseMVA"] / (
-                (x[t3_ix + n_t3 * 2] * 1j + r[t3_ix + n_t3 * 2])
-                * ratio[t3_ix + n_t3 * 2] ** 2
-            )
-            aux_bus = bus_lookup[lv_bus[t3_ix]]
-            ppc["bus"][aux_bus, BS] += ys1.imag + ys2.imag
-            ppc["bus"][aux_bus, GS] += ys1.real + ys2.real
-
-            # Set y2/y3 to almost 0 to avoid isolated bus
-            x[[t3_ix + n_t3, t3_ix + n_t3 * 2]] = BIG_NUMBER
-            r[[t3_ix + n_t3, t3_ix + n_t3 * 2]] = BIG_NUMBER
-        elif t3.vector_group.lower() == "ynyy":
-            # Correction for YNyy
-            x[[t3_ix + n_t3, t3_ix + n_t3 * 2]] = BIG_NUMBER
-            r[[t3_ix + n_t3, t3_ix + n_t3 * 2]] = BIG_NUMBER
-        elif t3.vector_group.lower() == "dynyn":
-            # Correction for Dynyn
-            ys = ppc["baseMVA"] / ((x[t3_ix] * 1j + r[t3_ix]) * ratio[t3_ix] ** 2)
-            aux_bus = bus_lookup[lv_bus[t3_ix]]
-            ppc["bus"][aux_bus, BS] += ys.imag
-            ppc["bus"][aux_bus, GS] += ys.real
-            x[t3_ix] = BIG_NUMBER
-            r[t3_ix] = BIG_NUMBER
-        else:
-            raise UserWarning(f"{t3.vector_group} not supported yet for trafo3w!")
-
-    branch[f:t, BR_R] = r
-    branch[f:t, BR_X] = x
+    closed = (roles == EARTHED_STAR) & earthed
+    branch[f:t, BR_R] = np.where(closed, star_leg.real, BIG_NUMBER)
+    branch[f:t, BR_X] = np.where(closed, star_leg.imag, BIG_NUMBER)
     branch[f:t, BR_B] = 0
     branch[f:t, TAP] = ratio
     branch[f:t, SHIFT] = shift
     branch[f:t, BR_STATUS] = in_service
+
+
+# the role of a trafo3w's winding in the zero sequence, by its connection: an earthed star (YN), a delta (D),
+# an unearthed star (Y), a zigzag (ZN, Z: not held)
+EARTHED_STAR, DELTA, OPEN, ZIGZAG = "earthed star", "delta", "open", "zigzag"
+WINDING_ROLES = {"yn": EARTHED_STAR, "d": DELTA, "y": OPEN, "zn": ZIGZAG, "z": ZIGZAG}
+TRAFO3W_VECTOR_GROUP = re.compile("(yn|y|d|zn|z)" * 3)
+
+
+def _trafo3w_windings(vector_group):
+    """
+    The roles (EARTHED_STAR, DELTA, OPEN or ZIGZAG) of the hv, mv and lv windings of a trafo3w's vector group,
+    three connections of YN, Y, D, ZN or Z in any case, such as "YNynd"; None where it is not one.
+    """
+    if not isinstance(vector_group, str):
+        return None
+    found = TRAFO3W_VECTOR_GROUP.fullmatch(vector_group.lower())
+    return None if found is None else tuple(WINDING_ROLES[c] for c in found.groups())

@@ -15,7 +15,7 @@ from pandapower.pypower.idx_bus import BUS_TYPE, BASE_KV, NONE
 from pandapower.results_branch import _copy_switch_results_from_branches
 from pandapower.results import BRANCH_RESULTS_KEYS
 from pandapower.shortcircuit.currents import _phase_currents, NO_EARTH_PATH, SOLVED_AS_2PH, ZERO_UNSOLVED, \
-    IMPEDANCES_CANCEL, ZERO_DATA, _switch_ends
+    IMPEDANCES_CANCEL, ZERO_DATA, ZERO_NOT_HELD, _switch_ends
 
 # res_bus_sc.note of each SC_NOTE
 SC_NOTES = {
@@ -24,6 +24,7 @@ SC_NOTES = {
     ZERO_UNSOLVED: "the zero-sequence network could not be solved",
     IMPEDANCES_CANCEL: "the sequence impedances cancel",
     ZERO_DATA: "zero-sequence data missing or zero",
+    ZERO_NOT_HELD: "zero sequence not held",
 }
 
 
@@ -161,6 +162,11 @@ def _get_bus_sequence_results(net, ppc, ppc_index):
     notes = dict(SC_NOTES)
     if "zero_missing" in ppc:
         notes[ZERO_DATA] = "%s: %s" % (SC_NOTES[ZERO_DATA], ppc["zero_missing"])
+    if "zero_not_held" in ppc:
+        notes[ZERO_NOT_HELD] = "%s: %s" % (SC_NOTES[ZERO_NOT_HELD], ppc["zero_not_held"])
+        if "zero_missing" in ppc:
+            # the buses carry ZERO_DATA: its note names both
+            notes[ZERO_DATA] += "; " + notes[ZERO_NOT_HELD]
     note = np.array([notes.get(code, "") if code == code else "" for code in bus[:, SC_NOTE]], dtype=object)
     if np.all(ppc["bus"][:, BUS_TYPE] == NONE):
         note[:] = "no source in service"

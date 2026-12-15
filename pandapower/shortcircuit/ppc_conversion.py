@@ -8,9 +8,10 @@ import numpy as np
 import pandas as pd
 
 from pandapower.pd2ppc import _pd2ppc, _ppc2ppci
-from pandapower.pd2ppc_zero import _earthed
+from pandapower.pd2ppc_zero import _earthed, _trafo3w_windings, EARTHED_STAR, DELTA, ZIGZAG
 from pandapower.auxiliary import _add_auxiliary_elements, _sum_by_group
-from pandapower.build_branch import get_trafo_values, _transformer_correction_factor
+from pandapower.build_branch import get_trafo_values, _transformer_correction_factor, \
+    _calculate_sc_voltages_of_equivalent_transformers_zero_sequence
 from pandapower.build_bus import _keep_sc_admittance
 from pandapower.pypower.idx_bus import GS, BS, BASE_KV
 from pandapower.pypower.idx_brch import BR_X, BR_R, T_BUS, F_BUS
@@ -124,9 +125,23 @@ def _missing_zero_sequence_data(net):
     check("trafo", "hv_bus", lambda k: ["vector_group"] if groups[k] in ("", *OPEN_VECTOR_GROUPS) else
           ["vector_group", "vk0_percent", "vkr0_percent", "mag0_percent", "mag0_rx", "si0_hv_partial"])
 
+    # a trafo3w with an earthed winding needs its zero-sequence pairs, and a star leg of zero impedance on an
+    # earthed or delta winding is refused; one with a zigzag winding is not held (_zero_sequence_not_held)
     groups3w = vector_groups("trafo3w")
-    check("trafo3w", "hv_bus", lambda k: ["vector_group"] if set(groups3w[k]) <= set("dy") else
-          ["vector_group"] + ["vk%s0_%s_percent" % (r, s) for r in ("", "r") for s in ("hv", "mv", "lv")])
+    windings3w = [_trafo3w_windings(g) for g in groups3w]
+    zigzag3w = np.array([w is not None and ZIGZAG in w for w in windings3w], dtype=bool)
+    earthed3w = [w is not None and EARTHED_STAR in w for w in windings3w]
+    pairs3w = ["vk%s0_%s_percent" % (r, s) for r in ("", "r") for s in ("hv", "mv", "lv")]
+    zero_legs3w = _trafo3w_zero_legs(net) if any(earthed3w) else None
+
+    def zero_windings3w(k):
+        return [side for w, side in enumerate(("hv", "mv", "lv"))
+                if windings3w[k][w] in (EARTHED_STAR, DELTA) and zero_legs3w[w, k]]
+
+    check("trafo3w", "hv_bus", lambda k: ["vector_group"] + pairs3w if earthed3w[k] or (
+        windings3w[k] is None and not set(groups3w[k]) <= set("dy")) else ["vector_group"],
+          rows=~zigzag3w, zero=lambda k: earthed3w[k] and bool(zero_windings3w(k)),
+          zero_columns=lambda k: ["vk0 and vkr0 of the %s winding" % " and ".join(zero_windings3w(k))])
 
     x0x = column("ext_grid", "x0x_%s" % case)
     check("ext_grid", "bus", ["x0x_%s" % case, "r0x0_%s" % case], zero=lambda k: x0x[k] == 0,
@@ -144,6 +159,33 @@ def _missing_zero_sequence_data(net):
           zero=lambda k: np.nan_to_num(rn[k]) == 0 and np.nan_to_num(xn[k]) == 0,
           zero_columns=lambda k: ["rn_ohm", "xn_ohm"])
 
+    more = len(found) - NAMED_ELEMENTS
+    return "; ".join(found[:NAMED_ELEMENTS]) + (" and %d more" % more if more > 0 else "")
+
+
+def _trafo3w_zero_legs(net):
+    """
+    Whether each star leg of each trafo3w (rows hv, mv, lv) has a zero-sequence impedance of zero, K_T in, as
+    the zero sequence builds them; False where its data are missing.
+    """
+    legs = {}
+    with np.errstate(invalid="ignore"):
+        _calculate_sc_voltages_of_equivalent_transformers_zero_sequence(net.trafo3w, legs, net._options["case"])
+    return np.array([legs["vk0_percent"][side] == 0 for side in ("hv", "mv", "lv")])
+
+
+def _zero_sequence_not_held(net):
+    """
+    The elements in service at an energized bus whose zero sequence the short circuit does not hold yet, as a
+    text "trafo3w 2 (vector_group: a zigzag winding)"; "" where there are none. A trafo3w with a zigzag winding
+    is one.
+    """
+    t3 = net.trafo3w
+    if not len(t3) or "vector_group" not in t3.columns:
+        return ""
+    selected = t3.in_service.values.astype(bool) & np.isin(t3.hv_bus.values, net._is_elements_final["bus_is_idx"])
+    found = ["trafo3w %s (vector_group: a zigzag winding)" % t3.index[k] for k in np.flatnonzero(selected)
+             if ZIGZAG in (_trafo3w_windings(t3.vector_group.values[k]) or ())]
     more = len(found) - NAMED_ELEMENTS
     return "; ".join(found[:NAMED_ELEMENTS]) + (" and %d more" % more if more > 0 else "")
 
