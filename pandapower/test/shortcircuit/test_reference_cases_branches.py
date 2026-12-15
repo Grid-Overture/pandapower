@@ -91,7 +91,7 @@ def _check_against_the_set(case, study_case, fault, three_winding_zero=False):
     net = load_network(case, study_case)
     sources = _sources(net)
     assert set(rows.element.dropna()) - sources <= {name for table in ENDS for name in net[table].name}
-    # the sources' contributions at the faulted bus are not branch results: a follow-up of GO-835
+    # the sources' currents at the faulted bus are not branch results: test_reference_cases_sources.py
     expected = rows[rows.quantity.isin(["I", "V"]) & ~rows.element.isin(sources)]
     # GO Studio turns no clock in a three-phase fault: its networks as they are
     if fault != "3ph":

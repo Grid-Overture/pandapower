@@ -147,3 +147,13 @@ The power flow returns reactive generator power and generator voltage angle:
     If the power flow is run with the `enforce_q_lims` option and the generator reactive power output is outside the reactive power limits,
     the generator is converted to a static generator with the maximum / minimum reactive power as constant reactive power generation.
     The voltage at the generator bus is then no longer equal to the voltage set point defined in the parameter table.
+
+*net.res_gen_sc*
+
+With ``calc_sc(sequence_results=True)``, the short-circuit (SC) results of each generator, for the fault at its bus:
+
+.. tabularcolumns:: |p{0.15\linewidth}|p{0.10\linewidth}|p{0.55\linewidth}|
+.. csv-table::
+    :file: gen_res_sc.csv
+    :delim: ;
+    :widths: 15, 10, 55

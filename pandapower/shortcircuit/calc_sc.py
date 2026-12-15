@@ -122,6 +122,12 @@ def calc_sc(net, bus=None,
             - a note saying why the fault is not computed at the bus (NaN), or why it is solved
               otherwise (a fault to earth where the zero sequence has no path to earth)
 
+            res_gen_sc, res_ext_grid_sc and res_motor_sc give, for the fault at each source's bus, the
+            current from the bus into the source per phase and per sequence (ikss_a_ka, ikss_a_degree ...
+            ikss2_ka, ikss2_degree), with the same angles: a source feeding the fault is about 180 degrees
+            from its contribution. NaN where the source's bus is not faulted, the fault there is not
+            computed, or the source is out of service or not one of the case (a motor in case "min");
+
             and, with branch_results, res_line_sc, res_trafo_sc, res_trafo3w_sc, res_impedance_sc and
             res_switch_sc give at each end (from, to; hv, mv, lv; a switch's from its bus toward its
             element):

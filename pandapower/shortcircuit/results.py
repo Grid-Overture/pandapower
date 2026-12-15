@@ -9,7 +9,8 @@ import pandas as pd
 from pandapower.pypower.idx_brch_sc import IKSS_F, IKSS_T, IP_F, IP_T, ITH_F, ITH_T, PKSS_F, QKSS_F, PKSS_T, QKSS_T, \
     VKSS_MAGN_F, VKSS_MAGN_T, VKSS_ANGLE_F, VKSS_ANGLE_T, IKSS_ANGLE_F, IKSS_ANGLE_T
 from pandapower.pypower.idx_bus_sc import IKSS1, IP, ITH, IKSS2, R_EQUIV_OHM, X_EQUIV_OHM, SKSS, IKSS_SEQ0, \
-    PHI_IKSS_SEQ0_DEGREE, IKSS_SEQ1, PHI_IKSS_SEQ1_DEGREE, IKSS_SEQ2, PHI_IKSS_SEQ2_DEGREE, SC_NOTE
+    PHI_IKSS_SEQ0_DEGREE, IKSS_SEQ1, PHI_IKSS_SEQ1_DEGREE, IKSS_SEQ2, PHI_IKSS_SEQ2_DEGREE, SC_NOTE, R_EQUIV, \
+    X_EQUIV, K_G, K_SG
 from pandapower.pypower.idx_bus import BUS_TYPE, BASE_KV, NONE
 from pandapower.results_branch import _copy_switch_results_from_branches
 from pandapower.results import BRANCH_RESULTS_KEYS
@@ -79,6 +80,8 @@ def _get_bus_ppc_idx_for_br_all_results(net, ppc, bus):
 
 def _extract_results(net, ppc, ppc_0, bus):
     _get_bus_results(net, ppc, ppc_0, bus)
+    if net._options.get("sequence_results", False):
+        _get_source_sequence_results(net, ppc, ppc_0, bus)
     if net._options["branch_results"]:
         if net._options['return_all_currents']:
             _get_line_all_results(net, ppc, bus)
@@ -166,6 +169,83 @@ def _get_bus_sequence_results(net, ppc, ppc_index):
         note[isolated & in_service] = "not connected to a source"
         note[isolated & ~in_service] = "out of service"
     net.res_bus_sc["note"] = note
+
+
+# the sources whose current at their bus the sequence results give
+SOURCE_TABLES = ("gen", "ext_grid", "motor")
+
+
+def _source_admittances(net, ppc, table):
+    """
+    The admittance to earth (MW and Mvar at 1 pu) each element of a source table adds to its bus in a ppc, as its
+    builder keeps it (build_bus._keep_sc_admittance), by the table's rows; NaN for the elements it does not add.
+    """
+    y = np.full(len(net[table]), np.nan, dtype=np.complex128)
+    if ppc is not None and table in ppc.get("sc_admittance", {}):
+        index, kept = ppc["sc_admittance"][table]
+        position = net[table].index.get_indexer(index)
+        y[position[position >= 0]] = kept[position >= 0]
+    return y
+
+
+def _get_source_sequence_results(net, ppc, ppc_0, bus):
+    """
+    res_gen_sc, res_ext_grid_sc and res_motor_sc: the current from each source's bus into the source, for the fault
+    at that bus, per phase and per sequence. With the equivalent voltage source, «the only active voltage of the
+    system» (IEC 60909-0:2001, 2.3.1), a source is its admittance to earth Y at its bus, and its current is the
+    bus's voltage change times it: Y dV, dV = -Z_kk I in each sequence, Z_kk the bus's Thevenin impedance without
+    the fault impedance and I the fault's currents (IKSS_SEQ0 to IKSS_SEQ2), as the branch ends take it
+    (currents._calc_branch_sequences). Where a fault to earth is solved as "2ph", dV(0) = dV(2), as there.
+
+    The generators of a power station unit stand at its generator bus as pandapower solves a fault there: at K_G,S
+    Z_G (K_G,SO without on-load tap changer), the currents scaled by U_rG / Un, which gives IEC 60909-0:2001
+    eq. (35) and (40), I''kG = c U_rG / (sqrt(3) K_G,S Z_G), in "3ph" and "2ph"; at Z_G / K_SG in the faults to
+    earth, whose network takes the unit's K_SG.
+
+    NaN where the source is out of service or not a source of the case (a motor in case "min"), its bus is not
+    faulted, or the fault there is not computed.
+    """
+    fault = net._options["fault"]
+    to_earth = fault in ("1ph", "2ph-e")
+    if ppc_0 is ppc:
+        ppc_0 = None  # the zero sequence was not built: no fault to earth is computed
+    base_mva = ppc["baseMVA"]
+    z_fault_ohm = net._options["r_fault_ohm"] + 1j * net._options["x_fault_ohm"]
+    lookup = net._pd2ppc_lookups["bus"]
+    net["res_motor_sc"] = pd.DataFrame(index=net.motor.index, dtype=np.float64)
+    for table in SOURCE_TABLES:
+        element = net[table]
+        res = "res_%s_sc" % table
+        at = lookup[element.bus.values]
+        rows = ppc["bus"][at]
+        y1 = _source_admittances(net, ppc, table)
+        y0 = np.nan_to_num(_source_admittances(net, ppc_0, table)) if to_earth else np.zeros(len(element))
+        note = rows[:, SC_NOTE]
+        computed = np.isin(element.bus.values, bus) & np.isfinite(y1) & (rows[:, BUS_TYPE] != NONE) & \
+            np.isin(note, (0, SOLVED_AS_2PH))
+        if table == "gen" and len(element):
+            k_sg = rows[:, K_SG]
+            unit = np.isfinite(k_sg)
+            y1[unit] /= (rows[unit, K_G] if fault in ("3ph", "2ph") else k_sg[unit])
+
+        base_i = rows[:, BASE_KV] * np.sqrt(3) / base_mva
+        z_fault = z_fault_ohm / (np.square(rows[:, BASE_KV]) / base_mva)
+        i0, i1, i2 = (rows[:, magnitude] * np.exp(1j * np.deg2rad(rows[:, angle])) * base_i
+                      for magnitude, angle in ((IKSS_SEQ0, PHI_IKSS_SEQ0_DEGREE), (IKSS_SEQ1, PHI_IKSS_SEQ1_DEGREE),
+                                               (IKSS_SEQ2, PHI_IKSS_SEQ2_DEGREE)))
+        with np.errstate(invalid="ignore"):
+            z1 = rows[:, R_EQUIV] + 1j * rows[:, X_EQUIV] - z_fault
+            dv1, dv2 = -z1 * i1, -z1 * i2
+            dv0 = np.zeros_like(dv1)
+            if to_earth and ppc_0 is not None:
+                rows_0 = ppc_0["bus"][at]
+                dv0 = -(rows_0[:, R_EQUIV] + 1j * rows_0[:, X_EQUIV] - z_fault) * i0
+                dv0 = np.where(note == SOLVED_AS_2PH, dv2, dv0)
+            to_ka = np.sqrt(3) * rows[:, BASE_KV]
+            currents = [dv0 * y0 / to_ka, dv1 * y1 / to_ka, dv2 * y1 / to_ka]
+        currents = [np.where(computed, i, np.nan) for i in currents]
+        net[res] = pd.concat([net[res], pd.DataFrame(_sequence_columns(None, currents), index=element.index)],
+                             axis=1)
 
 
 def _get_line_results(net, ppc):

@@ -1,0 +1,3 @@
+**Parameter**;**Datatype**;**Explanation**
+ikss_a_ka, ikss_b_ka, ikss_c_ka, ikss0_ka, ikss1_ka, ikss2_ka;float;initial SC current from the bus into the external grid, for the fault at its bus, per phase and per sequence (sequence_results) [kA]
+ikss_a_degree ... ikss2_degree;float;its angle, from c Un / sqrt(3) of phase a at the fault: about 180 degrees from its contribution (sequence_results) [degree]

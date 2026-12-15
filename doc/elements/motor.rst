@@ -42,3 +42,14 @@ Result Parameters
    :widths: 10, 10, 45
    
 The power values in the net.res_motor table are equivalent to :math:`P_{motor}` and :math:`Q_{motor}`.
+
+*net.res_motor_sc*
+
+With ``calc_sc(sequence_results=True)``, the short-circuit (SC) results of each motor, for the fault at its bus (NaN in
+case "min", which leaves the motors out):
+
+.. tabularcolumns:: |p{0.15\linewidth}|p{0.10\linewidth}|p{0.55\linewidth}|
+.. csv-table::
+    :file: motor_res_sc.csv
+    :delim: ;
+    :widths: 15, 10, 55

@@ -98,3 +98,14 @@ Active and reactive power feed-in / consumption at the slack node is a result of
 .. math::
     p\_mw_{phase} &= P_{eg_{phase}} \\
     q\_mvar_{phase} &= Q_{eg_{phase}}
+
+*net.res_ext_grid_sc*
+
+With ``calc_sc(sequence_results=True)``, the short-circuit (SC) results of each external grid, for the fault at its
+bus:
+
+.. tabularcolumns:: |p{0.15\linewidth}|p{0.10\linewidth}|p{0.55\linewidth}|
+.. csv-table::
+    :file: ext_grid_res_sc.csv
+    :delim: ;
+    :widths: 15, 10, 55

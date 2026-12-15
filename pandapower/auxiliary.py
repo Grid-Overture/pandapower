@@ -407,6 +407,7 @@ class pandapowerNet(ADict):
     res_ext_grid_sc: pd.DataFrame
     res_gen_sc: pd.DataFrame
     res_sgen_sc: pd.DataFrame
+    res_motor_sc: pd.DataFrame
     res_switch_sc: pd.DataFrame
     res_bus_3ph: pd.DataFrame
     res_line_3ph: pd.DataFrame

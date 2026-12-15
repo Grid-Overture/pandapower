@@ -1030,6 +1030,7 @@ def _add_ext_grid_sc_impedance(net, ppc):
     if mode == "sc":
         ppc["bus"][buses, GS] += gs * ppc['baseMVA']
         ppc["bus"][buses, BS] += bs * ppc['baseMVA']
+        _keep_sc_admittance(ppc, "ext_grid", eg.index, y_grid * ppc['baseMVA'])
     else:
         ppc["bus"][buses, GS] = gs * ppc['baseMVA']
         ppc["bus"][buses, BS] = bs * ppc['baseMVA']
@@ -1068,6 +1069,16 @@ def _add_motor_impedances_ppc(net, ppc):
     buses, gs, bs = _sum_by_group(motor_buses_ppc, y_motor_pu.real, y_motor_pu.imag)
     ppc["bus"][buses, GS] += gs
     ppc["bus"][buses, BS] += bs
+    _keep_sc_admittance(ppc, "motor", motor.index, y_motor_pu)
+
+
+def _keep_sc_admittance(ppc, element, index, y):
+    """
+    Keeps in ppc["sc_admittance"][element] (index, y): the admittance to earth each element of the short circuit
+    adds to GS + jBS of its bus (MW and Mvar at 1 pu), by element index; the sequence results give each source's
+    current from it.
+    """
+    ppc.setdefault("sc_admittance", {})[element] = (np.asarray(index), np.asarray(y, dtype=np.complex128))
 
 
 def _add_load_sc_impedances_ppc(net, ppc):
