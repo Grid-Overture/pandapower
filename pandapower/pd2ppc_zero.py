@@ -325,13 +325,10 @@ def _add_trafo_sc_impedance_zero(net, ppc, trafo_df=None, k_st=None):
         # per-unit base via that winding's bus voltage. Added after the IEC
         # transformer correction factor kt (the NER is not part of the
         # transformer impedance and must not be scaled by kt).
-        _earthed_hv = ("ynd", "yny", "ynyn", "znyn", "znd", "zny", "zd")
         _zigzag = ("znyn", "znd", "zny", "zd")
         zn_pu = np.zeros(len(trafos), dtype=np.complex128)
-        if np.any(np.abs(zn_ohm) > 0) and vector_group.lower() in (
-                "dyn", "ynd", "yyn", "ynyn", "yny", "yzn",
-                "znyn", "znd", "zny", "zd"):
-            vn_earth = vn_bus_hv if vector_group.lower() in _earthed_hv else vn_bus_lv
+        if np.any(np.abs(zn_ohm) > 0) and vector_group.lower() in EARTHED_NEUTRAL:
+            vn_earth = vn_bus_hv if vector_group.lower() in EARTHED_HV else vn_bus_lv
             zn_pu = 3 * zn_ohm / ((vn_earth ** 2) / net.sn_mva)
             # Ordinary earthed-star groups: add 3*Z_N in series with z0_k here.
             # Zigzag groups place 3*Z_N at the star-point node in their own branch
@@ -495,8 +492,10 @@ def _own_or_positive(trafos, zero_column, positive_column):
 
 # the neutral impedance of each winding of a trafo, in ohms
 NEUTRAL_PER_WINDING = ("rn_hv_ohm", "xn_hv_ohm", "rn_lv_ohm", "xn_lv_ohm")
-# the vector groups whose earthed star is the low-voltage winding
-EARTHED_LV = ("dyn", "yyn")
+# the vector groups whose neutral impedance (rn_ohm, xn_ohm) pandapower adds, and of them those whose
+# earthed winding is the high-voltage one (the others: the low-voltage one)
+EARTHED_NEUTRAL = ("dyn", "ynd", "yyn", "ynyn", "yny", "yzn", "znyn", "znd", "zny", "zd")
+EARTHED_HV = ("ynd", "yny", "ynyn", "znyn", "znd", "zny", "zd")
 
 
 def _neutral_per_winding(trafos, vector_group, zn_ohm):
@@ -516,12 +515,12 @@ def _neutral_per_winding(trafos, vector_group, zn_ohm):
     hv = _ohm(trafos, "rn_hv_ohm") + 1j * _ohm(trafos, "xn_hv_ohm")
     lv = _ohm(trafos, "rn_lv_ohm") + 1j * _ohm(trafos, "xn_lv_ohm")
     group = vector_group.lower()
-    if group in EARTHED_LV:
-        folded = lv
-    elif group == "ynyn":
+    if group == "ynyn":
         folded = hv + lv * np.square(trafos.vn_hv_kv.values / trafos.vn_lv_kv.values)
-    else:
+    elif group in EARTHED_HV:
         folded = hv
+    else:
+        folded = lv
     if group == "znyn":
         zn_lv_ohm = np.where(given, lv, 0)
     return np.where(given, folded, zn_ohm), zn_lv_ohm

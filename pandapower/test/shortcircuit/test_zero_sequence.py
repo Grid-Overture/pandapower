@@ -242,23 +242,36 @@ def test_each_transformer_takes_its_own_zero_sequence_or_its_own_positive_one(fi
         assert np.isclose(zero_impedance(net.res_bus_sc.loc[bus]), expected, rtol=1e-10, atol=0)
 
 
-@pytest.mark.parametrize("vector_group, neutral", [
-    ("YNyn", {"rn_hv_ohm": 3., "xn_hv_ohm": 20., "rn_lv_ohm": 0.5, "xn_lv_ohm": 2.}),
-    ("YNd", {"rn_hv_ohm": 3., "xn_hv_ohm": 20.}),
-    ("Dyn", {"rn_lv_ohm": 0.5, "xn_lv_ohm": 2.}),
-    ("YNd", {"rn_hv_ohm": 3., "xn_hv_ohm": 20., "rn_lv_ohm": 9., "xn_lv_ohm": 9.}),
-])
+# {vector group whose neutral impedance pandapower adds: the winding it sits on}
+EARTHED_WINDING = {"Dyn": "lv", "Yyn": "lv", "Yzn": "lv", "YNd": "hv", "YNy": "hv", "ZNd": "hv", "ZNy": "hv",
+                   "Zd": "hv", "ZNyn": "hv", "YNyn": "both"}
+HV_NEUTRAL = {"rn_hv_ohm": 3., "xn_hv_ohm": 20.}
+LV_NEUTRAL = {"rn_lv_ohm": 0.5, "xn_lv_ohm": 2.}
+
+
+def neutral_cases():
+    """Every group with its earthed winding's neutral, and with the other winding's given as well."""
+    for vector_group, winding in EARTHED_WINDING.items():
+        own = {"hv": HV_NEUTRAL, "lv": LV_NEUTRAL, "both": {**HV_NEUTRAL, **LV_NEUTRAL}}[winding]
+        yield vector_group, own
+        if winding == "hv" and vector_group != "ZNyn":  # a ZNyn's star takes its own, tested apart
+            yield vector_group, {**own, "rn_lv_ohm": 9., "xn_lv_ohm": 9.}
+        elif winding == "lv":
+            yield vector_group, {**own, "rn_hv_ohm": 9., "xn_hv_ohm": 9.}
+
+
+@pytest.mark.parametrize("vector_group, neutral", list(neutral_cases()))
 def test_a_neutral_impedance_per_winding_is_the_one_neutral_impedance_it_folds_to(vector_group, neutral):
     """
-    Each winding's neutral impedance where it is earthed; a YNyn's two in series on the high-voltage
-    side, the low-voltage one referred by the rated ratio, as pandapower takes rn_ohm and xn_ohm.
+    The neutral impedance of the earthed winding; a YNyn's two in series on the high-voltage side,
+    the low-voltage one referred by the rated ratio, as pandapower takes rn_ohm and xn_ohm.
     """
     ratio = (110. / 20.) ** 2
     hv = complex(neutral.get("rn_hv_ohm", 0.), neutral.get("xn_hv_ohm", 0.))
     lv = complex(neutral.get("rn_lv_ohm", 0.), neutral.get("xn_lv_ohm", 0.))
-    folded = {"YNyn": hv + lv * ratio, "YNd": hv, "Dyn": lv}[vector_group]
+    folded = {"hv": hv, "lv": lv, "both": hv + lv * ratio}[EARTHED_WINDING[vector_group]]
     found = []
-    for columns in (neutral, {"rn_ohm": folded.real, "xn_ohm": folded.imag}):
+    for columns in (neutral, {"rn_ohm": folded.real, "xn_ohm": folded.imag}, {}):
         net = create_empty_network(sn_mva=10)
         b = [create_bus(net, 110), create_bus(net, 20)]
         grid(net, b[0])
@@ -267,6 +280,8 @@ def test_a_neutral_impedance_per_winding_is_the_one_neutral_impedance_it_folds_t
         calc_sc(net, fault="1ph", case="max", inverse_y=False)
         found.append(net.res_bus_sc[["rk0_ohm", "xk0_ohm", "ikss_ka"]])
     pd.testing.assert_frame_equal(found[0], found[1], rtol=1e-12)
+    # and the neutral impedance does change the result
+    assert not np.allclose(found[0].ikss_ka, found[2].ikss_ka, rtol=1e-6, atol=0)
 
 
 def feeder():
