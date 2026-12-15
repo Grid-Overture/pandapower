@@ -11,6 +11,7 @@ from pandapower.pd2ppc import _pd2ppc, _ppc2ppci
 from pandapower.pd2ppc_zero import _earthed
 from pandapower.auxiliary import _add_auxiliary_elements, _sum_by_group
 from pandapower.build_branch import get_trafo_values, _transformer_correction_factor
+from pandapower.build_bus import _keep_sc_admittance
 from pandapower.pypower.idx_bus import GS, BS, BASE_KV
 from pandapower.pypower.idx_brch import BR_X, BR_R, T_BUS, F_BUS
 from pandapower.pypower.idx_bus_sc import C_MAX, K_G, K_SG, V_G, \
@@ -270,6 +271,7 @@ def _add_gen_sc_z_kg_ks(net, ppc):
     unit_buses_ppc = gen_buses_ppc[~gen.power_station_trafo.isnull().values]
     kg_gen = np.where(np.isin(gen_buses_ppc, unit_buses_ppc) | ~np.isfinite(kg), 1., kg)
     y_gen_pu = 1 / (z_gen_pu * kg_gen)
+    _keep_sc_admittance(ppc, "gen", gen.index, y_gen_pu)
 
     # this includes the Z_G from equation 21 by adding g and b to the ppc bus table
     buses, gs, bs = _sum_by_group(gen_buses_ppc, y_gen_pu.real, y_gen_pu.imag)

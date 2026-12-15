@@ -18,6 +18,7 @@ from pandapower.build_bus import (
     _build_ssc_ppc,
     _build_vsc_ppc,
     _build_bus_dc_ppc,
+    _keep_sc_admittance,
 )
 from pandapower.build_gen import _build_gen_ppc
 from pandapower.pypower.idx_brch import (
@@ -571,6 +572,8 @@ def _add_gen_sc_impedance_zero(net, ppc):
     buses, gs, bs = _sum_by_group(gen_buses_ppc, y0.real, y0.imag)
     ppc["bus"][buses, GS] += gs
     ppc["bus"][buses, BS] += bs
+    if mode == "sc":
+        _keep_sc_admittance(ppc, "gen", gen.index, y0)
 
 
 def _add_shunt_sc_impedance_zero(net, ppc):
@@ -654,6 +657,8 @@ def _add_ext_grid_sc_impedance_zero(net, ppc):
     buses, gs, bs = _sum_by_group(eg_buses_ppc, y0_grid.real, y0_grid.imag)
     ppc["bus"][buses, GS] += gs
     ppc["bus"][buses, BS] += bs
+    if mode == "sc":
+        _keep_sc_admittance(ppc, "ext_grid", eg.index, y0_grid)
 
 
 def _add_line_sc_impedance_zero(net, ppc):

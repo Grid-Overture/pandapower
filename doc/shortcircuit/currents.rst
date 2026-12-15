@@ -27,7 +27,10 @@ sequence has no path to earth, a two-phase-to-ground fault is solved as a two-ph
 fault takes no fault impedance, pre-fault voltage, ip or ith. With "sequence_results=True", the
 results give at each fault bus the current into the fault per phase and per sequence, with angles referred to the
 equivalent voltage source of phase a, the current to earth, and a column "note" saying why a bus is not computed or
-a fault is solved otherwise (a fault to earth where the zero sequence has no path to earth). With branch results as
+a fault is solved otherwise (a fault to earth where the zero sequence has no path to earth). Each gen, ext_grid and
+motor then gives, for the fault at its bus, the current from the bus into it per phase and per sequence: with the
+equivalent voltage source as the only active voltage, a source is its admittance at its bus, and its current is the
+bus's voltage change times that admittance. With branch results as
 well, every end of a line, trafo, trafo3w, impedance and switch gives the current into the element and the bus
 voltage, per phase and per sequence, with the pre-fault voltage c at every bus; their angles are turned by the
 transformers' clocks between the faulted bus and the end (the positive sequence by them, the negative one against
