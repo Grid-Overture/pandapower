@@ -22,6 +22,8 @@ Change Log
 - [FIXED] short circuit: a trafo3w with a zigzag winding, or with a winding of zero zero-sequence impedance that is earthed or a delta, no longer raises in a fault to earth; the faults to earth are not computed (NaN), with the ``note`` "zero sequence not held" or "zero-sequence data missing or zero" naming it. A trafo3w without an earthed winding needs no zero-sequence columns, and a zero leg on an open winding is computed
 - [FIXED] short circuit: zero-sequence data missing or zero in a line, impedance or trafo energized at its to or lv bus alone no longer raise in a fault to earth; they are named in the ``note`` as from the other end. A trafo fed from its lv side with its hv switch open no longer takes vk_percent or vkr_percent for a vk0_percent or vkr0_percent of NaN, nor is left open for a missing vector_group: the faults to earth are not computed
 - [FIXED] short circuit: the admittance of an asynchronous ``sgen`` (``generator_type`` "async" or "async_doubly_fed") is added to that of the other elements at its bus, not written over it; with ``use_pre_fault_voltage=True`` its power is not added as an admittance as well
+- [FIXED] short circuit: the zero-sequence admittances of a trafo with a zigzag high-voltage winding (ZNyn, ZNd, ZNy, Zd) follow its branch: none at a bus behind its own open switch, nor with a bus or the trafo out of service, and its current to earth appears in the branch results
+- [FIXED] short circuit: the zero-sequence impedance of a Yzn trafo no longer depends on ``net.sn_mva``; it was right only with 1 MVA
 
 [3.5.6] - 2026-10-07
 -------------------------------
