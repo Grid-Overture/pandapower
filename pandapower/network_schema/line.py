@@ -1,6 +1,7 @@
 import pandas as pd
 import pandera.pandas as pa
 
+from pandapower.network_schema.tools.helper import sc_sequence_columns
 from pandapower.network_schema.tools.validation.group_dependency import create_column_dependency_checks_from_metadata
 
 _line_columns = {
@@ -332,6 +333,7 @@ res_line_sc_schema = pa.DataFrameSchema(
         "va_to_degree": pa.Column(float, nullable=True, description="voltage angle at “”to”” bus [degrees]"),
         "ip_ka": pa.Column(float, nullable=True, description="peak value of the short-circuit current [kA]"),
         "ith_ka": pa.Column(float, nullable=True, description="equivalent thermal short-circuit current [kA]"),
+        **sc_sequence_columns({"from": "“from” bus", "to": "“to” bus"}),
     },
     strict=False,
 )

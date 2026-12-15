@@ -9,6 +9,9 @@ Change Log
 - [ADDED] short circuit: two-phase-to-ground faults (``fault="2ph-e"``), by symmetrical components with Z(2) = Z(1)
 - [ADDED] short circuit: ``calc_sc(sequence_results=True)`` gives at the fault bus of every fault type the current per phase and per sequence with its angle, the current to earth and a ``note`` in ``res_bus_sc``
 - [FIXED] short circuit: a network without any source in service, or with a singular zero-sequence matrix, no longer raises; the buses are not computed (NaN), and where the sequence impedances of a fault cancel its current is NaN instead of infinite
+- [ADDED] short circuit: with ``sequence_results=True`` and ``branch_results=True``, every end of a line, trafo, trafo3w, impedance (new ``res_impedance_sc``) and switch gives the current and the bus voltage per phase and per sequence with angle, for the four fault types, the angles turned by the transformers' clocks; ``fault="2ph-e"`` takes branch results
+- [ADDED] short circuit: ``calc_sc(branches=...)`` names the elements whose branch results are computed with ``return_all_currents=True``, and the faults are solved in groups, so that a sweep over every bus keeps its memory bounded
+- [FIXED] short circuit: faults only in a part of the network without a source, or with ``branch_results`` and ``return_all_currents`` in a network without a source, no longer raise; they are not computed (NaN)
 
 [3.5.6] - 2026-10-07
 -------------------------------

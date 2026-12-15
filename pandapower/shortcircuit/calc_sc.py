@@ -7,16 +7,18 @@ import warnings
 from numbers import Number
 
 import numpy as np
+import pandas as pd
 from scipy.sparse.linalg import factorized
 
 from pandapower.auxiliary import _clean_up, _add_ppc_options, _add_sc_options, _add_auxiliary_elements
 from pandapower.pd2ppc_zero import _pd2ppc_zero
 from pandapower.pypower.idx_brch_sc import K_ST
 from pandapower.pypower.idx_bus_sc import R_EQUIV, X_EQUIV
-from pandapower.results import _copy_results_ppci_to_ppc
+from pandapower.results import _copy_results_ppci_to_ppc, BRANCH_RESULTS_KEYS
 from pandapower.results import init_results
 from pandapower.shortcircuit.currents import _calc_ikss, \
-    _calc_ikss_1ph, _calc_ip, _calc_ith, _calc_branch_currents, _calc_branch_currents_complex
+    _calc_ikss_1ph, _calc_ip, _calc_ith, _calc_branch_currents, _calc_branch_currents_complex, \
+    _calc_branch_sequences, _chosen_branch_rows, _fault_groups
 from pandapower.shortcircuit.impedance import _calc_zbus, _calc_ybus, _calc_rx, _inverse
 from pandapower.shortcircuit.kappa import _add_kappa_to_ppc
 from pandapower.shortcircuit.ppc_conversion import _init_ppc, _create_k_updated_ppci, _get_is_ppci_bus
@@ -26,12 +28,15 @@ import logging
 
 logger = logging.getLogger(__name__)
 
+# the tables with branch results
+BRANCH_TABLES = ("line", "trafo", "trafo3w", "impedance", "switch")
+
 
 def calc_sc(net, bus=None,
             fault="3ph", case='max', lv_tol_percent=10, topology="auto", ip=False,
             ith=False, tk_s=1., kappa_method="C", r_fault_ohm=0., x_fault_ohm=0.,
             branch_results=False, check_connectivity=True, return_all_currents=False,
-            inverse_y=True, use_pre_fault_voltage=False, sequence_results=False):
+            inverse_y=True, use_pre_fault_voltage=False, sequence_results=False, branches=None):
     """
     Calculates minimal or maximal symmetrical short-circuit currents.
     The calculation is based on the method of the equivalent voltage source
@@ -59,7 +64,7 @@ def calc_sc(net, bus=None,
             - "1ph" for single-phase-to-ground faults
 
             - "2ph-e" for two-phase-to-ground faults (phases b and c to earth), without fault
-              impedance, pre-fault voltage, branch results, ip or ith; where the zero sequence has
+              impedance, pre-fault voltage, ip or ith; where the zero sequence has
               no path to earth, it is solved as "2ph". The unbalanced faults are solved by
               symmetrical components with Z(2) = Z(1)
 
@@ -116,6 +121,30 @@ def calc_sc(net, bus=None,
             - a note saying why the fault is not computed at the bus (NaN), or why it is solved
               otherwise (a fault to earth where the zero sequence has no path to earth)
 
+            and, with branch_results, res_line_sc, res_trafo_sc, res_trafo3w_sc, res_impedance_sc and
+            res_switch_sc give at each end (from, to; hv, mv, lv; a switch's from its bus toward its
+            element):
+
+            - the current into the element of each phase and of each sequence (ikss_a_from_ka,
+              ikss_a_from_degree ... ikss2_from_ka, ikss2_from_degree), of the equivalent voltage source
+
+            - the voltage of each phase and of each sequence there (vm_a_from_pu, va_a_from_degree ...
+              vm2_from_pu, va2_from_degree), per unit of Un / sqrt(3), with the pre-fault voltage c of the
+              faulted bus at every bus
+
+            with angles referred to c Un / sqrt(3) of phase a at the faulted bus, turned by the
+            transformers' clocks (shift_degree, shift_mv_degree, shift_lv_degree) between the faulted bus
+            and the end: the positive sequence by them, the negative one against them, the zero one not.
+            A fault not computed, and the ends outside its island, are NaN. With several faults and
+            without return_all_currents, each end gives the fault whose largest phase current there is
+            the largest (case "max") or the smallest (case "min")
+
+        **branches** (dict, None) with branch_results and return_all_currents, the elements whose
+        branch results are computed, {table: element indices} of "line", "trafo", "trafo3w",
+        "impedance" and "switch"; None for every element. The res_*_sc tables then hold the chosen
+        elements only. With return_all_currents the faults are solved in groups, so that a sweep of
+        every bus with chosen elements keeps memory bounded by the network and the chosen elements
+
 
     OUTPUT:
 
@@ -128,10 +157,13 @@ def calc_sc(net, bus=None,
         raise NotImplementedError(
             "Only 3ph, 2ph, 1ph and 2ph-e short-circuit currents implemented")
 
-    if fault == "2ph-e" and (r_fault_ohm or x_fault_ohm or use_pre_fault_voltage or branch_results or ip or ith):
+    if fault == "2ph-e" and (r_fault_ohm or x_fault_ohm or use_pre_fault_voltage or ip or ith):
         raise NotImplementedError(
             "2ph-e short-circuit currents are implemented without fault impedance, pre-fault voltage, "
-            "branch results, ip and ith")
+            "ip and ith")
+
+    if branches is not None:
+        _check_branches(net, branches, branch_results, return_all_currents)
 
     if len(net.gen) and (ip or ith):
         logger.warning("aperiodic, thermal short-circuit currents are only implemented for "
@@ -174,7 +206,7 @@ def calc_sc(net, bus=None,
                     r_fault_ohm=r_fault_ohm, x_fault_ohm=x_fault_ohm, kappa=kappa, ip=ip, ith=ith,
                     branch_results=branch_results, kappa_method=kappa_method, return_all_currents=return_all_currents,
                     inverse_y=inverse_y, use_pre_fault_voltage=use_pre_fault_voltage,
-                    sequence_results=sequence_results)
+                    sequence_results=sequence_results, branches=branches)
     init_results(net, "sc")
 
     if fault in ("2ph", "3ph"):
@@ -192,6 +224,8 @@ def _calc_current(net, ppci_orig, bus):
 
     # Select required ppci bus
     ppci_bus = _get_is_ppci_bus(net, bus)
+    if net._options["branch_results"]:
+        ppci_orig["internal"]["branch_rows"] = _chosen_branch_rows(net, ppci_orig)
 
     # update ppci
     non_ps_gen_ppci_bus, non_ps_gen_ppci, ps_gen_bus_ppci_dict = \
@@ -207,6 +241,9 @@ def _calc_current(net, ppci_orig, bus):
         else:
             # Use specific ps_gen_bus ppci
             this_ppci, this_ppci_bus = ps_gen_bus_ppci_dict[calc_bus], np.array([calc_bus])
+        if not len(this_ppci_bus):
+            # no faulted bus fed by a source: nothing to solve
+            continue
 
         _calc_ybus(this_ppci)
         if net["_options"]["inverse_y"]:
@@ -217,22 +254,25 @@ def _calc_current(net, ppci_orig, bus):
             # todo: create Ybus in CSC format instead of CSR format if known that inverse_y is False?
             this_ppci["internal"]["ybus_fact"] = factorized(this_ppci["internal"]["Ybus"].tocsc())
 
-        _calc_rx(net, this_ppci, this_ppci_bus)
-        _calc_ikss(net, this_ppci, this_ppci_bus)
-        _add_kappa_to_ppc(net, this_ppci)
-        if net["_options"]["ip"]:
-            _calc_ip(net, this_ppci)
-        if net["_options"]["ith"]:
-            _calc_ith(net, this_ppci)
+        for group in _fault_groups(net, this_ppci, this_ppci_bus):
+            _calc_rx(net, this_ppci, group)
+            _calc_ikss(net, this_ppci, group)
+            _add_kappa_to_ppc(net, this_ppci)
+            if net["_options"]["ip"]:
+                _calc_ip(net, this_ppci)
+            if net["_options"]["ith"]:
+                _calc_ith(net, this_ppci)
 
-        if net._options["branch_results"]:
-            if net._options["fault"] == "3ph":
-                _calc_branch_currents_complex(net, this_ppci, this_ppci_bus)
-            else:
-                _calc_branch_currents(net, this_ppci, this_ppci_bus)
+            if net._options["branch_results"]:
+                if net._options["fault"] == "3ph":
+                    _calc_branch_currents_complex(net, this_ppci, group)
+                else:
+                    _calc_branch_currents(net, this_ppci, group)
+                if net._options["sequence_results"]:
+                    _calc_branch_sequences(net, this_ppci, None, group, ppci_orig["internal"])
 
-        _copy_result_to_ppci_orig(ppci_orig, this_ppci, this_ppci_bus,
-                                  calc_options=net._options)
+            _copy_result_to_ppci_orig(ppci_orig, this_ppci, group,
+                                      calc_options=net._options)
 
 
 def _calc_sc(net, bus):
@@ -269,6 +309,40 @@ def _solve_zero_sequence(net, ppci_0):
     return True
 
 
+def _check_branches(net, branches, branch_results, return_all_currents):
+    """The option branches: {table: element indices} of the branch tables, with per-fault branch results."""
+    if not (branch_results and return_all_currents):
+        raise ValueError("branches applies to the branch results of every fault: branch_results=True and "
+                         "return_all_currents=True")
+    if not isinstance(branches, dict):
+        raise ValueError("branches must be a dict {table: element indices}")
+    unknown = set(branches) - set(BRANCH_TABLES)
+    if unknown:
+        raise ValueError("branches names tables without branch results: %s (of %s)" %
+                         (sorted(unknown), ", ".join(BRANCH_TABLES)))
+    for table, index in branches.items():
+        missing = pd.Index(np.atleast_1d(index)).difference(net[table].index)
+        if len(missing):
+            raise ValueError("branches names %s elements that do not exist: %s" % (table, list(missing)))
+
+
+def _calc_branch_results_1ph(net, ppci, ppci_0, group, kept):
+    """
+    The branch results of a group of faults to earth; with return_all_currents, its per-fault arrays are moved
+    into kept, a list per key, to be joined after the last group.
+    """
+    if net._options["fault"] == "2ph-e":
+        _calc_branch_sequences(net, ppci, ppci_0, group, ppci["internal"])
+    else:
+        _calc_branch_currents(net, ppci, group)
+        if net._options["sequence_results"]:
+            _calc_branch_sequences(net, ppci, ppci_0, group, ppci["internal"])
+    if net._options["return_all_currents"]:
+        for key in BRANCH_RESULTS_KEYS + ("br_res_ks_ppci_bus",):
+            if key in ppci["internal"]:
+                kept.setdefault(key, []).append(ppci["internal"].pop(key))
+
+
 def _calc_sc_1ph(net, bus):
     """
     calculation method for the short-circuit currents to earth, "1ph" and "2ph-e"
@@ -299,21 +373,31 @@ def _calc_sc_1ph(net, bus):
     ppci_0["internal"]["zero_solved"] = _solve_zero_sequence(net, ppci_0)
 
     ppci_bus = _get_is_ppci_bus(net, bus)
-    _calc_rx(net, ppci, ppci_bus)
-    _add_kappa_to_ppc(net, ppci)
-
-    if ppci_0["internal"]["zero_solved"]:
-        _calc_rx(net, ppci_0, ppci_bus)
-    else:
-        ppci_0["bus"][ppci_bus, R_EQUIV] = np.nan
-        ppci_0["bus"][ppci_bus, X_EQUIV] = np.nan
-    _calc_ikss_1ph(net, ppci, ppci_0, ppci_bus)
-
     if net._options["branch_results"]:
-        if net._options["fault"] == "3ph":
-            _calc_branch_currents_complex(net, ppci, ppci_bus)
+        ppci["internal"]["branch_rows"] = _chosen_branch_rows(net, ppci)
+    solved, kept = [], {}
+    for group in _fault_groups(net, ppci, ppci_bus):
+        if not len(group):
+            # no faulted bus fed by a source: nothing to solve
+            continue
+        _calc_rx(net, ppci, group)
+        _add_kappa_to_ppc(net, ppci)
+
+        if ppci_0["internal"]["zero_solved"]:
+            _calc_rx(net, ppci_0, group)
         else:
-            _calc_branch_currents(net, ppci, ppci_bus)
+            ppci_0["bus"][group, R_EQUIV] = np.nan
+            ppci_0["bus"][group, X_EQUIV] = np.nan
+        _calc_ikss_1ph(net, ppci, ppci_0, group)
+
+        if net._options["branch_results"]:
+            _calc_branch_results_1ph(net, ppci, ppci_0, group, kept)
+        # a group's call writes some columns at every bus (_current_source_current): each keeps its own rows
+        solved.append((group, ppci["bus"][group].copy()))
+    for group, rows in solved:
+        ppci["bus"][group] = rows
+    for key, parts in kept.items():
+        ppci["internal"][key] = np.concatenate(parts, axis=parts[0].ndim - 1)
 
     ppc_0 = _copy_results_ppci_to_ppc(ppci_0, ppc_0, "sc")
     ppc = _copy_results_ppci_to_ppc(ppci, ppc, "sc")

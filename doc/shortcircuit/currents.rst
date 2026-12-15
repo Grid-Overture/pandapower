@@ -24,10 +24,16 @@ single-phase (Line-to-Ground, fault="1ph", phase a) and two-phase-to-ground (fau
 The unbalanced faults are solved by symmetrical components on the positive- and the zero-sequence networks, with
 the negative-sequence impedance taken equal to the positive-sequence one (IEC 60909-0:2001, 4.1). Where the zero
 sequence has no path to earth, a two-phase-to-ground fault is solved as a two-phase fault. The two-phase-to-ground
-fault takes no fault impedance, pre-fault voltage, branch results, ip or ith. With "sequence_results=True", the
+fault takes no fault impedance, pre-fault voltage, ip or ith. With "sequence_results=True", the
 results give at each fault bus the current into the fault per phase and per sequence, with angles referred to the
 equivalent voltage source of phase a, the current to earth, and a column "note" saying why a bus is not computed or
-a fault is solved otherwise (a fault to earth where the zero sequence has no path to earth).
+a fault is solved otherwise (a fault to earth where the zero sequence has no path to earth). With branch results as
+well, every end of a line, trafo, trafo3w, impedance and switch gives the current into the element and the bus
+voltage, per phase and per sequence, with the pre-fault voltage c at every bus; their angles are turned by the
+transformers' clocks between the faulted bus and the end (the positive sequence by them, the negative one against
+them, the zero one not), while pandapower's own branch columns keep no clocks. The option "branches" names the
+elements whose branch results are wanted, so that a sweep over every bus with "return_all_currents=True" keeps its
+memory bounded. Faults in a part of the network without a source are not computed (NaN).
 
 **Ad 1)** The pandapower short-circuit calculation supports following elements:
 
@@ -115,7 +121,8 @@ https://github.com/e2nIEE/pandapower/blob/develop/tutorials/shortcircuit/shortci
 The results of the short-circuit calculations are stored in the dedicated results tables:
 
 :code:`net.res_bus_sc` for the results for fault buses, :code:`net.res_line_sc` for line results,
-:code:`net.res_trafo_sc` and :code:`net.res_trafo3w_sc` for transformer results.
+:code:`net.res_trafo_sc` and :code:`net.res_trafo3w_sc` for transformer results, :code:`net.res_switch_sc` for
+switch results and, with "sequence_results=True", :code:`net.res_impedance_sc` for impedance results.
 The branch results include, in addition to the short-circuit current, the voltage magnitude and angle at the connected
 buses, and the active and reactive power flowing in and out of the branch.
 Only the currents are shown for three-winding transformers at the moment.

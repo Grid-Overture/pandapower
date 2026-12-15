@@ -1518,6 +1518,7 @@ def _add_sc_options(
     inverse_y: bool,
     use_pre_fault_voltage: bool,
     sequence_results: bool = False,
+    branches: dict | None = None,
 ) -> None:
     """
     creates dictionary for pf, opf and short circuit calculations from input parameters.
@@ -1539,6 +1540,7 @@ def _add_sc_options(
         "inverse_y": inverse_y,
         "use_pre_fault_voltage": use_pre_fault_voltage,
         "sequence_results": sequence_results,
+        "branches": branches,
     }
     _add_options(net, options)
 
