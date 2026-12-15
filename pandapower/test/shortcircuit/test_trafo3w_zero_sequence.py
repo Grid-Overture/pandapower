@@ -11,7 +11,7 @@ equivalent (IEC 60909-0:2001, eq. (11) and (13); the winding arrangements of IEC
   the star point, an unearthed star's leg is open, and a transformer without an earthed winding is open;
 - the neutral impedance of each earthed winding as 3 Z_N in series with its leg, without K_T;
 - a zigzag winding, or a winding of zero zero-sequence impedance with a path, leave every fault to earth of the
-  calculation not computed with a note naming the transformer, instead of raising;
+  calculation not computed with a note naming the transformer, instead of raising, whichever side feeds it;
 - a transformer without an earthed winding needs no zero-sequence data, and a leg of zero impedance on an open
   winding changes nothing.
 """
@@ -22,7 +22,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from pandapower.create import create_bus, create_empty_network, create_transformer3w_from_parameters
+from pandapower.create import create_bus, create_empty_network, create_switch, \
+    create_transformer3w_from_parameters
 from pandapower.shortcircuit.calc_sc import calc_sc
 from pandapower.shortcircuit.currents import ZERO_DATA, ZERO_NOT_HELD
 from pandapower.shortcircuit.results import SC_NOTES
@@ -185,6 +186,66 @@ def test_a_zigzag_winding_out_of_service_is_not_checked():
     expected = network("YNynd", in_service=False)
     assert np.allclose(computed(net, "max"), computed(expected, "max"), rtol=1e-12, atol=0)
     assert (net.res_bus_sc.note == "").all()
+
+
+def hv_side_dead(net, how):
+    """The network fed from its mv and lv sides only, its hv bus out of service or behind an open switch."""
+    net.ext_grid.loc[0, "in_service"] = False
+    if how == "bus out of service":
+        net.bus.loc[0, "in_service"] = False
+    else:
+        create_switch(net, 0, 0, et="t3", closed=False)
+    return net
+
+
+HV_SIDE_DEAD = ["bus out of service", "open switch"]
+
+
+@pytest.mark.parametrize("how", HV_SIDE_DEAD)
+@pytest.mark.parametrize("fault", ["1ph", "2ph-e"])
+@pytest.mark.parametrize("vector_group", ["YNynzn", "YNznyn"])
+def test_a_zigzag_winding_is_not_held_whichever_side_feeds_it(vector_group, fault, how):
+    net = hv_side_dead(network(vector_group), how)
+    calc_sc(net, fault=fault, case="max", inverse_y=False, sequence_results=True)
+    res = net.res_bus_sc.loc[[1, 2]]
+    assert res.ikss_ka.isna().all()
+    assert (res.note == NOT_HELD_NOTE + "trafo3w 0 (vector_group: a zigzag winding)").all()
+
+
+@pytest.mark.parametrize("how", HV_SIDE_DEAD)
+@pytest.mark.parametrize("fault", ["1ph", "2ph-e"])
+def test_missing_data_are_named_whichever_side_feeds_the_transformer(fault, how):
+    net = hv_side_dead(network("YNynd"), how)
+    absent = ["vk%s0_%s_percent" % (r, side) for r in ("", "r") for side in SIDES]
+    net.trafo3w = net.trafo3w.drop(columns=absent)
+    calc_sc(net, fault=fault, case="max", inverse_y=False, sequence_results=True)
+    res = net.res_bus_sc.loc[[1, 2]]
+    assert res.ikss_ka.isna().all()
+    assert (res.note == ZERO_DATA_NOTE + "trafo3w 0 (%s: missing)" % ", ".join(absent)).all()
+
+
+@pytest.mark.parametrize("how", HV_SIDE_DEAD)
+@pytest.mark.parametrize("vector_group, as_open", [("YNynd", "Yynd"), ("YNynyn", "Yynyn"), ("Dynyn", "Dynyn")])
+def test_with_the_hv_side_dead_its_earthed_star_carries_nothing_and_its_delta_still_earths_the_star_point(
+        vector_group, as_open, how):
+    net = hv_side_dead(network(vector_group), how)
+    assert np.allclose(computed(net, "max")[1:], by_hand(as_open, "max")[1:], rtol=1e-9, atol=0)
+
+
+@pytest.mark.parametrize("vector_group", ["YNynzn", None])
+def test_a_transformer_whose_star_point_is_dead_is_not_checked(vector_group):
+    net = network(vector_group)
+    net.ext_grid.loc[[1, 2], "in_service"] = False
+    create_switch(net, 0, 0, et="t3", closed=False)
+    expected = grid_impedances(C_MAX, s_sc_mva=GRID_S_SC_MVA[0], vn_kv=VN_KV[0])[1]
+    assert np.isclose(computed(net, "max")[0], expected, rtol=1e-9, atol=0)
+    assert net.res_bus_sc.note.at[0] == ""
+
+
+def test_a_transformer_out_of_service_needs_no_vector_group():
+    net = network("YNynd", in_service=False)
+    net.trafo3w = net.trafo3w.drop(columns="vector_group")
+    assert np.allclose(computed(net, "max"), by_hand("Yyy", "max"), rtol=1e-9, atol=0)
 
 
 def test_missing_data_and_a_zigzag_winding_are_both_named():

@@ -760,14 +760,20 @@ def _add_trafo3w_sc_impedance_zero(net, ppc):
     )
 
     t3 = net.trafo3w
-    windings = []
-    for vector_group in t3.vector_group.values:
+    stars = bus_lookup[np.asarray(net["_pd2ppc_lookups"]["aux"]["trafo3w"], dtype=np.int64)]
+    # a trafo3w out of service, or whose star point no side energizes, carries nothing: every leg open,
+    # whatever its data
+    energized = t3.in_service.values.astype(bool)
+    if hasattr(net, "_isolated_buses"):
+        energized = energized & ~np.isin(stars, net._isolated_buses)
+    windings = [(OPEN, OPEN, OPEN)] * len(t3)
+    for k in np.flatnonzero(energized):
+        vector_group = t3.vector_group.values[k]
         found = _trafo3w_windings(vector_group)
-        if found is None:
+        # the short circuit's check refuses a zigzag winding before this (_zero_sequence_not_held)
+        if found is None or ZIGZAG in found:
             raise UserWarning(f"{vector_group} not supported yet for trafo3w!")
-        # a zigzag winding is not held: the short circuit's check refuses it where it is in service and
-        # energized (_zero_sequence_not_held); elsewhere it carries nothing, as an open winding
-        windings.append(tuple(OPEN if role == ZIGZAG else role for role in found))
+        windings[k] = found
     # each leg's role, in the order of the legs: the hv legs of every trafo3w, then the mv legs, then the lv legs
     roles = np.array(windings, dtype=object).reshape(len(t3), 3).T.ravel()
     earthed = np.tile([EARTHED_STAR in w for w in windings], 3)
@@ -781,9 +787,8 @@ def _add_trafo3w_sc_impedance_zero(net, ppc):
 
     # a delta's leg as an admittance to earth at the star, as the star sees it: the hv leg's star is its to end
     # (Ytt = Ys), the mv and lv legs' star their from end, behind the ratio (Yff = Ys / tap^2)
-    delta = (roles == DELTA) & earthed & in_service.astype(bool)
+    delta = (roles == DELTA) & earthed
     tap = np.where(np.arange(len(roles)) < len(t3), 1., np.real(ratio))
-    stars = bus_lookup[np.asarray(net["_pd2ppc_lookups"]["aux"]["trafo3w"], dtype=np.int64)]
     if np.any(delta):
         y = ppc["baseMVA"] / (leg[delta] * np.square(tap[delta]))
         buses, gs, bs = _sum_by_group(np.tile(stars, 3)[delta], y.real, y.imag)
@@ -791,7 +796,7 @@ def _add_trafo3w_sc_impedance_zero(net, ppc):
         ppc["bus"][buses, BS] += bs
 
     BIG_NUMBER = 1e20 * ppc["baseMVA"]
-    closed = (roles == EARTHED_STAR) & earthed
+    closed = roles == EARTHED_STAR
     branch[f:t, BR_R] = np.where(closed, star_leg.real, BIG_NUMBER)
     branch[f:t, BR_X] = np.where(closed, star_leg.imag, BIG_NUMBER)
     branch[f:t, BR_B] = 0

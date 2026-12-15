@@ -357,8 +357,8 @@ def _calc_sc_1ph(net, bus):
     _add_auxiliary_elements(net)
     # pos. seq bus impedance
     ppc, ppci = _init_ppc(net)
-    zero_missing = _missing_zero_sequence_data(net) if ppci["bus"].shape[0] else ""
-    zero_not_held = _zero_sequence_not_held(net) if ppci["bus"].shape[0] else ""
+    zero_missing = _missing_zero_sequence_data(net, ppc) if ppci["bus"].shape[0] else ""
+    zero_not_held = _zero_sequence_not_held(net, ppc) if ppci["bus"].shape[0] else ""
     if not ppci["bus"].shape[0] or zero_missing or zero_not_held:
         # no source in service, or zero-sequence data missing or zero, or a zero sequence not held, anywhere in
         # the calculation: nothing to solve, every bus is not computed
