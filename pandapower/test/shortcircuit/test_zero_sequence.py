@@ -18,7 +18,10 @@ The zero-sequence network of the faults to earth, against IEC 60909-0:2001 worke
 - zero-sequence data missing, or a zero-sequence impedance of zero, leave every fault to earth of
   the calculation not computed with a note naming them, instead of raising; the three-phase and
   two-phase faults are as they were;
-- a line, an impedance or a transformer fed from one end alone, whichever it is, is checked the same;
+- a line, an impedance or a transformer fed from one end alone, whichever it is, is checked the same, and one
+  that carries nothing needs no zero-sequence data, not even the columns;
+- a transformer's magnetizing data at their limits (mag0_percent 0, si0_hv_partial 0 or 1) are its T model with a
+  leg of no impedance, not computed only where an earthed winding is left with no impedance to earth;
 - PowerFactory's IEEE 9 and IEEE 14 as shipped (lines with r0 = x0 = 0) give no fault to earth and
   no error.
 """
@@ -32,6 +35,7 @@ import pytest
 from pandapower.create import create_bus, create_empty_network, create_ext_grid, create_gen, \
     create_impedance, create_line_from_parameters, create_shunt, create_switch, \
     create_transformer_from_parameters
+from pandapower.run import runpp
 from pandapower.shortcircuit.calc_sc import calc_sc
 from pandapower.shortcircuit.results import SC_NOTES
 from pandapower.shortcircuit.currents import NO_EARTH_PATH, ZERO_DATA
@@ -435,11 +439,12 @@ def assert_not_computed(net, bus, fault, named):
     assert res.note == ZERO_DATA_NOTE + named
 
 
-@pytest.mark.parametrize("how", [BUS_OUT, OPEN_SWITCH])
+@pytest.mark.parametrize("element, how", [("line", BUS_OUT), ("line", OPEN_SWITCH), ("impedance", OPEN_SWITCH),
+                                          ("trafo", OPEN_SWITCH)])
 @pytest.mark.parametrize("live", [0, 1])
-@pytest.mark.parametrize("element", list(TWO_ENDS))
 @pytest.mark.parametrize("fault", ["1ph", "2ph-e"])
 def test_an_absent_column_is_named_whichever_end_feeds_the_element(fault, element, live, how):
+    # still connected at that end: a branch of the calculation
     net, bus = fed_from_one_end(element, live, how)
     without_zero_sequence(net, element, absent=True)
     assert_not_computed(net, bus, fault, "%s 0 (%s: missing)" % (element, ", ".join(TWO_ENDS[element][1])))
@@ -488,14 +493,16 @@ def test_a_transformer_fed_from_its_lv_end_still_takes_its_positive_sequence_whe
 @pytest.mark.parametrize("element, how, vector_group", [
     ("line", OWN_SWITCH, None), ("trafo", OWN_SWITCH, "YNyn"), ("trafo", BUS_OUT, "YNyn"),
     ("trafo", OWN_SWITCH, "ZNyn"), ("trafo", BUS_OUT, "ZNyn"), ("impedance", BUS_OUT, None)])
+@pytest.mark.parametrize("absent", [True, False])
+@pytest.mark.parametrize("live", [0, 1])
 @pytest.mark.parametrize("fault", ["1ph", "2ph-e"])
-def test_an_element_fed_from_its_to_or_lv_end_that_carries_nothing_is_computed_whatever_its_data(
-        fault, element, how, vector_group):
+def test_an_element_fed_from_one_end_that_carries_nothing_is_computed_whatever_its_data(
+        fault, live, absent, element, how, vector_group):
     # behind its own open switch, or a trafo or impedance whose other bus is out of service
-    expected, _ = fed_from_one_end(element, 1, how, vector_group)
+    expected, _ = fed_from_one_end(element, live, how, vector_group)
     calc_sc(expected, fault=fault, case="max", inverse_y=False, sequence_results=True)
-    net, bus = fed_from_one_end(element, 1, how, vector_group)
-    without_zero_sequence(net, element, absent=False)
+    net, bus = fed_from_one_end(element, live, how, vector_group)
+    without_zero_sequence(net, element, absent)
     calc_sc(net, fault=fault, case="max", inverse_y=False, sequence_results=True)
     pd.testing.assert_frame_equal(net.res_bus_sc, expected.res_bus_sc)
     assert net.res_bus_sc.ikss_ka.at[bus] > 0 and net.res_bus_sc.note.at[bus] == ""
@@ -587,19 +594,166 @@ def test_a_transformer_out_of_service_is_computed_whatever_its_data(vector_group
     assert (net.res_bus_sc.ikss_ka > 0).all()
 
 
+@pytest.mark.parametrize("absent", [True, False])
 @pytest.mark.parametrize("element", list(TWO_ENDS))
-def test_an_element_of_two_dead_ends_is_not_checked(element):
+@pytest.mark.parametrize("fault", ["1ph", "2ph-e"])
+def test_an_element_of_two_dead_ends_is_not_checked(fault, element, absent):
     ends = TWO_ENDS[element][0]
     expected, _ = fed_from_one_end(element, 1, OPEN_SWITCH)
     live = create_bus(expected, 110)
     expected.ext_grid["bus"] = live
     net = deepcopy(expected)
-    without_zero_sequence(net, element, absent=False)
+    without_zero_sequence(net, element, absent)
     for n in (expected, net):
-        calc_sc(n, fault="1ph", case="max", inverse_y=False, sequence_results=True)
+        calc_sc(n, fault=fault, case="max", inverse_y=False, sequence_results=True)
     pd.testing.assert_frame_equal(net.res_bus_sc, expected.res_bus_sc)
     assert net.res_bus_sc.ikss_ka.at[live] > 0 and net.res_bus_sc.note.at[live] == ""
     assert net.res_bus_sc.ikss_ka.loc[net[element].loc[0, list(ends)]].isna().all()
+
+
+@pytest.mark.parametrize("element", list(TWO_ENDS))
+@pytest.mark.parametrize("fault", ["1ph", "2ph-e"])
+def test_the_columns_absent_from_a_table_out_of_service_are_not_required(fault, element):
+    expected, bus = fed_from_one_end(element, 1, OPEN_SWITCH)
+    expected[element]["in_service"] = False
+    net = without_zero_sequence(deepcopy(expected), element, absent=True)
+    if element == "trafo":
+        net.trafo = net.trafo.drop(columns="vector_group")
+    for n in (expected, net):
+        calc_sc(n, fault=fault, case="max", inverse_y=False, sequence_results=True)
+    pd.testing.assert_frame_equal(net.res_bus_sc, expected.res_bus_sc)
+    assert net.res_bus_sc.ikss_ka.at[bus] > 0 and net.res_bus_sc.note.at[bus] == ""
+    # and the caller's table does not gain them
+    assert not set(TWO_ENDS[element][1]) & set(net[element].columns)
+
+
+def test_a_transformer_out_of_service_does_not_make_the_others_need_its_columns():
+    # a Dd transformer needs its vector group alone
+    expected, buses = between_two_grids("Dd")
+    trafo(expected, buses["hv"], buses["lv"], "YNyn", in_service=False)
+    net = without_zero_sequence(deepcopy(expected), "trafo", absent=True)
+    for n in (expected, net):
+        calc_sc(n, fault="1ph", case="max", inverse_y=False, sequence_results=True)
+    pd.testing.assert_frame_equal(net.res_bus_sc, expected.res_bus_sc)
+    net.trafo["in_service"] = True
+    assert_not_computed(net, buses["hv"], "1ph", "trafo 1 (%s: missing)" % ", ".join(TWO_ENDS["trafo"][1]))
+
+
+def parallel(a, b):
+    return a * b / (a + b)
+
+
+# mag0_percent and si0_hv_partial with a leg of the T model at no impedance
+LIMITS = [(0., 0.9), (100., 0.), (100., 1.)]
+
+
+@pytest.mark.parametrize("neutral", [{}, {"rn_ohm": 1., "xn_ohm": 2.}])
+@pytest.mark.parametrize("mag0_percent, si0_hv_partial", [(100., 0.9), *LIMITS])
+@pytest.mark.parametrize("state", ["connected", "hv switch open", "lv switch open"])
+@pytest.mark.parametrize("fault", ["1ph", "2ph-e"])
+def test_a_ynyn_transformer_at_the_limits_of_its_magnetizing_data_is_its_t_model(
+        fault, state, mag0_percent, si0_hv_partial, neutral):
+    net, buses = between_two_grids("YNyn", state, **neutral)
+    net.trafo["mag0_percent"], net.trafo["si0_hv_partial"] = mag0_percent, si0_hv_partial
+    calc_sc(net, fault=fault, case="max", inverse_y=False, sequence_results=True)
+    # the T in ohms at 110 kV: the leakage with K_T and 3 Z_N between the two legs, the star's impedance without
+    to_lv = (20. / 110.) ** 2
+    leakage = trafo_z0(110.) + 3 * complex(*neutral.values() or (0., 0.))
+    hv_leg, lv_leg = si0_hv_partial * leakage, (1 - si0_hv_partial) * leakage
+    star = mag0_percent / 100 * 0.11j * 110. ** 2 / 40.
+    grids = {"hv": grid_impedances(C_MAX)[1], "lv": grid_impedances(C_MAX, vn_kv=20.)[1] / to_lv}
+    if state == "connected":
+        expected = {"hv": parallel(grids["hv"], hv_leg + parallel(star, lv_leg + grids["lv"])),
+                    "lv": parallel(grids["lv"], lv_leg + parallel(star, hv_leg + grids["hv"]))}
+    else:
+        expected = {"hv": grids["hv"] if state == "hv switch open" else parallel(grids["hv"], hv_leg + star),
+                    "lv": grids["lv"] if state == "lv switch open" else parallel(grids["lv"], lv_leg + star)}
+    for side, scale, vn_kv in (("hv", 1., 110.), ("lv", to_lv, 20.)):
+        res = net.res_bus_sc.loc[buses[side]]
+        assert zero_impedance(res) == pytest.approx(expected[side] * scale, rel=1e-9)
+        if fault == "1ph":
+            assert res.ikss_ka == pytest.approx(single_phase(res, C_MAX, vn_kv), rel=1e-9)
+        assert res.note == ""
+
+
+@pytest.mark.parametrize("mag0_percent, si0_hv_partial", [(100., 0.9), *LIMITS, (0., 0.)])
+@pytest.mark.parametrize("fault", ["1ph", "2ph-e"])
+def test_a_yzn_transformer_at_the_limits_of_its_magnetizing_data_is_its_t_model(fault, mag0_percent, si0_hv_partial):
+    net, buses = between_two_grids("Yzn")
+    net.trafo["mag0_percent"], net.trafo["si0_hv_partial"] = mag0_percent, si0_hv_partial
+    calc_sc(net, fault=fault, case="max", inverse_y=False, sequence_results=True)
+    # its lv leg in series with the star's impedance, with pandapower's factor 1.1547 on the admittance
+    to_earth = ((1 - si0_hv_partial) * trafo_z0(20.) + mag0_percent / 100 * 0.11j * 20. ** 2 / 40.) / 1.1547
+    hv, lv = grid_impedances(C_MAX)[1], parallel(grid_impedances(C_MAX, vn_kv=20.)[1], to_earth)
+    assert zero_impedance(net.res_bus_sc.loc[buses["hv"]]) == pytest.approx(hv, rel=1e-9)
+    assert zero_impedance(net.res_bus_sc.loc[buses["lv"]]) == pytest.approx(lv, rel=1e-9)
+
+
+BOTH, MAG0, SI0 = "mag0_percent, si0_hv_partial", "mag0_percent", "si0_hv_partial"
+
+
+@pytest.mark.parametrize("vector_group, mag0_percent, si0_hv_partial, named", [
+    ("YNyn", 0., 0., BOTH), ("YNyn", 0., 1., MAG0), ("Yzn", 0., 1., MAG0), ("ZNyn", 100., 0., SI0),
+    ("ZNyn", 0., 0., SI0), ("ZNyn", 0., 1., MAG0), ("ZNd", 100., 0., SI0), ("ZNy", 100., 0., SI0),
+    ("Zd", 0., 0., SI0)])
+@pytest.mark.parametrize("fault", ["1ph", "2ph-e"])
+def test_a_transformer_left_with_no_impedance_to_earth_is_named(
+        fault, vector_group, mag0_percent, si0_hv_partial, named):
+    net, buses = between_two_grids(vector_group)
+    net.trafo["mag0_percent"], net.trafo["si0_hv_partial"] = mag0_percent, si0_hv_partial
+    for bus in buses.values():
+        assert_not_computed(net, bus, fault, "trafo 0 (%s: zero)" % named)
+    # where it carries nothing, its data are not needed
+    net.trafo["in_service"] = False
+    calc_sc(net, fault=fault, case="max", inverse_y=False, sequence_results=True)
+    assert (net.res_bus_sc.ikss_ka > 0).all() and (net.res_bus_sc.note == "").all()
+
+
+@pytest.mark.parametrize("vector_group, mag0_percent, si0_hv_partial", [
+    (group, *limit) for group in ("Dyn", "YNd", "Yyn", "YNy", "Dd") for limit in (*LIMITS, (0., 0.), (0., 1.))])
+def test_the_limits_leave_the_groups_without_a_t_model_as_they_were(vector_group, mag0_percent, si0_hv_partial):
+    # Dyn and YNd are their leakage, Yyn and YNy that in series with the star's impedance
+    net, buses = between_two_grids(vector_group)
+    net.trafo["mag0_percent"], net.trafo["si0_hv_partial"] = mag0_percent, si0_hv_partial
+    calc_sc(net, fault="1ph", case="max", inverse_y=False, sequence_results=True)
+    for side, vn_kv in (("hv", 110.), ("lv", 20.)):
+        expected = grid_impedances(C_MAX, vn_kv=vn_kv)[1]
+        if EARTHED_WINDING.get(vector_group) == side:
+            star = mag0_percent / 100 * 0.11j * vn_kv ** 2 / 40. if vector_group in ("Yyn", "YNy") else 0.
+            expected = parallel(expected, trafo_z0(vn_kv) + star)
+        assert zero_impedance(net.res_bus_sc.loc[buses[side]]) == pytest.approx(expected, rel=1e-9)
+
+
+@pytest.mark.parametrize("vector_group, side, mag0_percent, si0_hv_partial", [
+    ("ZNd", "hv", 100., 0.), ("ZNyn", "hv", 100., 0.), ("ZNyn", "lv", 0., 1.)])
+def test_a_zigzag_transformer_of_no_leakage_at_an_end_is_its_neutral_impedance(
+        vector_group, side, mag0_percent, si0_hv_partial):
+    net, buses = between_two_grids(vector_group, **HV_NEUTRAL, **LV_NEUTRAL)
+    net.trafo["mag0_percent"], net.trafo["si0_hv_partial"] = mag0_percent, si0_hv_partial
+    calc_sc(net, fault="1ph", case="max", inverse_y=False, sequence_results=True)
+    neutral = 3 * complex(*(HV_NEUTRAL if side == "hv" else LV_NEUTRAL).values())
+    expected = parallel(grid_impedances(C_MAX, vn_kv=110. if side == "hv" else 20.)[1], neutral)
+    assert zero_impedance(net.res_bus_sc.loc[buses[side]]) == pytest.approx(expected, rel=1e-9)
+
+
+@pytest.mark.parametrize("mag0_percent, si0_hv_partial", [*LIMITS, (0., 0.), (0., 1.)])
+@pytest.mark.parametrize("vector_group", ["Dyn", "YNd", "Yyn", "YNy", "YNyn", "Yzn"])
+def test_the_superposition_method_takes_the_limits_in_the_t_model(vector_group, mag0_percent, si0_hv_partial):
+    def calculated(mag0_percent, si0_hv_partial):
+        net, _ = between_two_grids(vector_group)
+        net.trafo["mag0_percent"], net.trafo["si0_hv_partial"] = mag0_percent, si0_hv_partial
+        runpp(net)
+        calc_sc(net, fault="1ph", case="max", use_pre_fault_voltage=True, sequence_results=True)
+        return net.res_bus_sc
+
+    res = calculated(mag0_percent, si0_hv_partial)
+    if mag0_percent == 0 and si0_hv_partial in (0, 1) and (vector_group, si0_hv_partial) != ("Yzn", 0):
+        assert res.ikss_ka.isna().all()
+        assert (res.note == ZERO_DATA_NOTE + "trafo 0 (%s: zero)" % (MAG0 if si0_hv_partial else BOTH)).all()
+    else:
+        # the limit of the values beside it
+        near = calculated(max(mag0_percent, 1e-6), min(max(si0_hv_partial, 1e-8), 1 - 1e-8))
+        np.testing.assert_allclose(res.ikss_ka, near.ikss_ka, rtol=1e-6)
 
 
 @pytest.mark.parametrize("absent", [True, False])

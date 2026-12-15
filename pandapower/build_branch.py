@@ -1192,7 +1192,7 @@ def _calc_tcsc_parameter(net, ppc):
 
 
 def _calc_impedance_parameters_from_dataframe(net, zero_sequence=False):
-    impedance = net.impedance
+    impedance = _with_zero_sequence_columns(net, net.impedance, "impedance") if zero_sequence else net.impedance
     suffix = "0" if zero_sequence else ""
 
     rij = impedance[f"rft{suffix}_pu"].values
@@ -1741,6 +1741,25 @@ def _calculate_sc_voltages_of_equivalent_transformers_zero_sequence(t3, t2, case
     t2["vk0_percent"] = {"hv": vk0_2w[0, :], "mv": vk0_2w[1, :], "lv": vk0_2w[2, :]}
     t2["vkr0_percent"] = {"hv": vkr0_2w[0, :], "mv": vkr0_2w[1, :], "lv": vkr0_2w[2, :]}
     t2["sn_mva"] = {"hv": sn[0, :], "mv": sn[1, :], "lv": sn[2, :]}
+
+
+# the zero-sequence columns of the branch tables
+ZERO_SEQUENCE_COLUMNS = {
+    "line": ["r0_ohm_per_km", "x0_ohm_per_km", "c0_nf_per_km"],
+    "impedance": ["rft0_pu", "xft0_pu", "rtf0_pu", "xtf0_pu", "gf0_pu", "bf0_pu", "gt0_pu", "bt0_pu"],
+    "trafo": ["vector_group", "vk0_percent", "vkr0_percent", "mag0_percent", "mag0_rx", "si0_hv_partial"],
+}
+
+
+def _with_zero_sequence_columns(net, df, table):
+    """
+    The table with its zero-sequence columns. In the short circuit an absent one is NaN: where an element needs it,
+    the faults to earth are not computed (_missing_zero_sequence_data), and elsewhere nothing reads it.
+    """
+    absent = [c for c in ZERO_SEQUENCE_COLUMNS[table] if c not in df.columns]
+    if not absent or net["_options"]["mode"] != "sc":
+        return df
+    return df.assign(**dict.fromkeys(absent, np.nan))
 
 
 def _column_or_nan(df, column):

@@ -51,6 +51,7 @@ from pandapower.build_branch import (
     _calc_impedance_parameters_from_dataframe,
     _build_tcsc_ppc,
     _build_branch_dc_ppc,
+    _with_zero_sequence_columns,
 )
 from pandapower.build_branch import (
     _switch_branches,
@@ -160,6 +161,7 @@ def _add_trafo_sc_impedance_zero(net, ppc, trafo_df=None, k_st=None):
     f, t = branch_lookup["trafo"]
     trafo_df["_ppc_idx"] = range(f, t)
     trafo_df["k_st"] = k_st[trafo_df["_ppc_idx"].values].real
+    trafo_df = _with_zero_sequence_columns(net, trafo_df, "trafo")
 
     hv_bus = get_trafo_values(trafo_df, "hv_bus").astype(np.int64)
     lv_bus = get_trafo_values(trafo_df, "lv_bus").astype(np.int64)
@@ -360,12 +362,18 @@ def _add_trafo_sc_impedance_zero(net, ppc, trafo_df=None, k_st=None):
         z2 = (1 - si0_hv_partial) * z0_k
         z3 = z0_mag
         z_temp = z1 * z2 + z2 * z3 + z1 * z3
-        za = z_temp / z2
-        #        za = z_temp / (z2+z3)
-        zb = z_temp / z1
-        #        zb = z_temp / (z1+z3)
-        zc = z_temp / z3  # ZAB  Transfer impedance
-        #        zc = z_temp / (z1+z2)  # ZAB  Transfer impedance
+        if mode == "sc":
+            # a leg of no impedance (z3: mag0_percent 0; z1, z2: si0_hv_partial 0, 1) leaves the branch of the pi
+            # opposite to it open
+            za, zb, zc = (np.divide(z_temp, leg, out=np.full(len(trafos), np.inf, dtype=np.complex128),
+                                    where=leg != 0) for leg in (z2, z1, z3))
+        else:
+            za = z_temp / z2
+            #        za = z_temp / (z2+z3)
+            zb = z_temp / z1
+            #        zb = z_temp / (z1+z3)
+            zc = z_temp / z3  # ZAB  Transfer impedance
+            #        zc = z_temp / (z1+z2)  # ZAB  Transfer impedance
         YAB = 1 / zc.astype(complex)
         YAN = 1 / za.astype(complex)
         YBN = 1 / zb.astype(complex)
@@ -410,8 +418,9 @@ def _add_trafo_sc_impedance_zero(net, ppc, trafo_df=None, k_st=None):
             ppc["branch"][ppc_idx, BR_STATUS] = in_service
             # Need to update this.
             # zc = ZAB
-            ppc["branch"][ppc_idx, BR_R] = zc.real
-            ppc["branch"][ppc_idx, BR_X] = zc.imag
+            opened = (z3 == 0) & (mode == "sc")
+            ppc["branch"][ppc_idx, BR_R] = np.where(opened, BIG_NUMBER, zc.real)
+            ppc["branch"][ppc_idx, BR_X] = np.where(opened, BIG_NUMBER, zc.imag)
             y_sym = (
                 YAN
                 * in_service.values
@@ -433,6 +442,9 @@ def _add_trafo_sc_impedance_zero(net, ppc, trafo_df=None, k_st=None):
             #            y = 1/(z0_mag+z0_k).astype(complex)* int(ppc["baseMVA"])#T model
             #            y= (za+zb+zc)/((za+zc)*zb).astype(complex)* int(ppc["baseMVA"])#pi model
             y = (YAB_AN + YBN).astype(complex)
+            if mode == "sc":
+                # y is 1 / (z2 + z3), which the pi does not give where z1 = z3 = 0
+                y = np.where((z1 == 0) & (z3 == 0), y0_k, y)
             # y is per unit on the network's base, as a branch's admittance is: the
             # short circuit does not take the base again
             base = 1. if mode == "sc" else ppc["baseMVA"]
@@ -666,7 +678,7 @@ def _add_line_sc_impedance_zero(net, ppc):
     mode = net["_options"]["mode"]
     if "line" not in branch_lookup:
         return
-    line = net["line"]
+    line = _with_zero_sequence_columns(net, net["line"], "line")
     bus_lookup = net["_pd2ppc_lookups"]["bus"]
     length = line["length_km"].values
     parallel = line["parallel"].values
