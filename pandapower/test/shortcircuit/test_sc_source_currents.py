@@ -13,6 +13,8 @@ import pytest
 from pandapower.create import create_empty_network, create_bus, create_ext_grid, create_gen, create_motor, \
     create_line_from_parameters, create_sgen
 from pandapower.shortcircuit import calc_sc
+from pandapower.shortcircuit.currents import SOLVED_AS_2PH
+from pandapower.shortcircuit.results import SC_NOTES
 from pandapower.test.shortcircuit.test_iec60909_4 import iec_60909_4
 
 FAULTS = ("3ph", "2ph", "1ph", "2ph-e")
@@ -95,18 +97,33 @@ def test_sources_and_branch_ends_carry_the_fault_current(bus, fault, case):
     _assert_kirchhoff(net, bus)
 
 
+@pytest.mark.parametrize("earthed", [False, True])
 @pytest.mark.parametrize("fault", FAULTS)
-def test_kirchhoff_on_iec_tr_60909_4(fault):
+def test_kirchhoff_on_iec_tr_60909_4(fault, earthed):
     """
     The network of IEC TR 60909-4, clause 6 (pandapower's), with power station units and three-winding
     transformers: at every bus with a source, in the positive and the negative sequence (a transformer's earthed
-    star is an admittance to earth of its bus in the zero sequence, not a branch current).
+    star is an admittance to earth of its bus in the zero sequence, not a branch current). With the generators
+    not earthed, a fault to earth at a unit's generator bus, behind the unit transformer's delta, has no
+    zero-sequence path: "1ph" is not computed there, and its sources neither.
     """
     net = iec_60909_4()
+    if earthed:
+        net.gen["earthed"] = True
+        net.gen["r0_ohm"] = 0.01
+        net.gen["x0_ohm"] = 0.1
     buses = sorted({b for table in SOURCE_TABLES for b in net[table].bus})
+    computed = 0
     for bus in buses:
         calc_sc(net, bus=bus, fault=fault, case="max", branch_results=True, sequence_results=True)
-        _assert_kirchhoff(net, bus, "12")
+        note = net.res_bus_sc.at[bus, "note"]
+        if note in ("", SC_NOTES[SOLVED_AS_2PH]):
+            _assert_kirchhoff(net, bus, "12")
+            computed += 1
+        else:
+            for table, k in _sources_at(net, bus):
+                assert net["res_%s_sc" % table].loc[k].isna().all()
+    assert computed == len(buses) if earthed or fault != "1ph" else computed == len(buses) - 2
 
 
 @pytest.mark.parametrize("fault", ["3ph", "1ph"])
