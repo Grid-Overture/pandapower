@@ -13,6 +13,8 @@ The zero-sequence network of the faults to earth, against IEC 60909-0:2001 worke
 - each transformer takes its own vk0_percent and vkr0_percent, or its own vk_percent and
   vkr_percent where they are 0, whatever the other transformers of its vector group have;
 - the neutral impedance of each winding of a two-winding transformer;
+- a transformer with a zigzag winding earths only the buses it is connected to, and no vector group's
+  faults to earth depend on net.sn_mva;
 - zero-sequence data missing, or a zero-sequence impedance of zero, leave every fault to earth of
   the calculation not computed with a note naming them, instead of raising; the three-phase and
   two-phase faults are as they were;
@@ -456,7 +458,7 @@ def test_a_line_of_missing_or_zero_data_is_named_whichever_end_feeds_it(fault, l
 
 
 @pytest.mark.parametrize("live", [0, 1])
-@pytest.mark.parametrize("vector_group", ["YNyn", "Dyn", "YNd", "Yyn", "YNy", "Yzn"])
+@pytest.mark.parametrize("vector_group", ["YNyn", "Dyn", "YNd", "Yyn", "YNy", "Yzn", "ZNyn"])
 @pytest.mark.parametrize("fault", ["1ph", "2ph-e"])
 def test_a_transformers_missing_data_are_named_whichever_end_feeds_it(fault, vector_group, live):
     net, bus = fed_from_one_end("trafo", live, OPEN_SWITCH, vector_group=vector_group)
@@ -483,40 +485,106 @@ def test_a_transformer_fed_from_its_lv_end_still_takes_its_positive_sequence_whe
     assert found[0].ikss_ka.at[1] > 0 and found[0].note.at[1] == ""
 
 
-@pytest.mark.parametrize("how", [BUS_OUT, OPEN_SWITCH, OWN_SWITCH])
-@pytest.mark.parametrize("fault", ["1ph", "2ph-e"])
-def test_a_znyn_transformers_missing_data_are_named_from_its_star_side(fault, how):
-    # the zero sequence earths its lv bus by the star, whatever the switches and its hv bus are
-    net, bus = fed_from_one_end("trafo", 1, how, vector_group="ZNyn")
-    without_zero_sequence(net, "trafo", absent=False)
-    assert_not_computed(net, bus, fault, "trafo 0 (%s: missing)" % ", ".join(TWO_ENDS["trafo"][1]))
-
-
-@pytest.mark.parametrize("how", [BUS_OUT, OWN_SWITCH])
-def test_a_znyn_transformer_that_is_no_branch_of_the_calculation_still_takes_vk_percent_for_a_missing_vk0(how):
-    found = []
-    for vk0_percent in (np.nan, 12.):
-        net, _ = fed_from_one_end("trafo", 1, how, vector_group="ZNyn")
-        net.trafo["vk0_percent"] = vk0_percent
-        calc_sc(net, fault="1ph", case="max", inverse_y=False, sequence_results=True)
-        found.append(net.res_bus_sc)
-    pd.testing.assert_frame_equal(*found)
-    assert found[0].ikss_ka.at[1] > 0 and found[0].note.at[1] == ""
-
-
-@pytest.mark.parametrize("element, how", [("line", OWN_SWITCH), ("trafo", OWN_SWITCH), ("trafo", BUS_OUT),
-                                          ("impedance", BUS_OUT)])
+@pytest.mark.parametrize("element, how, vector_group", [
+    ("line", OWN_SWITCH, None), ("trafo", OWN_SWITCH, "YNyn"), ("trafo", BUS_OUT, "YNyn"),
+    ("trafo", OWN_SWITCH, "ZNyn"), ("trafo", BUS_OUT, "ZNyn"), ("impedance", BUS_OUT, None)])
 @pytest.mark.parametrize("fault", ["1ph", "2ph-e"])
 def test_an_element_fed_from_its_to_or_lv_end_that_carries_nothing_is_computed_whatever_its_data(
-        fault, element, how):
+        fault, element, how, vector_group):
     # behind its own open switch, or a trafo or impedance whose other bus is out of service
-    expected, _ = fed_from_one_end(element, 1, how)
+    expected, _ = fed_from_one_end(element, 1, how, vector_group)
     calc_sc(expected, fault=fault, case="max", inverse_y=False, sequence_results=True)
-    net, bus = fed_from_one_end(element, 1, how)
+    net, bus = fed_from_one_end(element, 1, how, vector_group)
     without_zero_sequence(net, element, absent=False)
     calc_sc(net, fault=fault, case="max", inverse_y=False, sequence_results=True)
     pd.testing.assert_frame_equal(net.res_bus_sc, expected.res_bus_sc)
     assert net.res_bus_sc.ikss_ka.at[bus] > 0 and net.res_bus_sc.note.at[bus] == ""
+
+
+# {state of a transformer: its ends connected to their bus}
+CONNECTED_ENDS = {"connected": ("hv", "lv"), "hv switch open": ("lv",), "lv switch open": ("hv",),
+                  "both switches open": (), "hv bus out of service": (), "lv bus out of service": (),
+                  "out of service": ()}
+
+
+def between_two_grids(vector_group, state="connected", sn_mva=10, **kwargs):
+    """A transformer between a 110 kV and a 20 kV external grid, in one of the states of CONNECTED_ENDS."""
+    net = create_empty_network(sn_mva=sn_mva)
+    buses = {"hv": create_bus(net, 110), "lv": create_bus(net, 20)}
+    for bus in buses.values():
+        grid(net, bus)
+    trafo(net, buses["hv"], buses["lv"], vector_group, **kwargs)
+    for side, bus in buses.items():
+        if state in (side + " switch open", "both switches open"):
+            create_switch(net, bus, 0, et="t", closed=False)
+        if state == side + " bus out of service":
+            net.bus.loc[bus, "in_service"] = False
+    net.trafo["in_service"] = state != "out of service"
+    return net, buses
+
+
+@pytest.mark.parametrize("state", list(CONNECTED_ENDS))
+@pytest.mark.parametrize("vector_group", ["ZNyn", "ZNd", "ZNy", "Zd"])
+@pytest.mark.parametrize("fault", ["1ph", "2ph-e"])
+def test_a_zigzag_transformer_earths_only_the_buses_it_is_connected_to(fault, vector_group, state):
+    """
+    Against a Dd transformer, which has no zero sequence, and at each bus the zigzag transformer is connected to an
+    earthing impedance of its Z(0) there: the zigzag's share si0_hv_partial = 0.9 of the leakage at the hv bus, and
+    a ZNyn's star, the rest in series with the magnetising impedance (vk0_percent x mag0_percent, no K_T), at the lv
+    bus. A transformer with a bus out of service is taken out whole.
+    """
+    z0 = {"hv": 0.9 * trafo_z0(110.)}
+    if vector_group == "ZNyn":
+        z0["lv"] = 0.1 * trafo_z0(20.) + 0.11j * 20. ** 2 / 40.
+    expected, buses = between_two_grids("Dd", state)
+    for side in CONNECTED_ENDS[state]:
+        if side in z0:
+            create_shunt(expected, buses[side], q_mvar=0, rn_ohm=z0[side].real / 3, xn_ohm=z0[side].imag / 3)
+    net, _ = between_two_grids(vector_group, state)
+    for n in (expected, net):
+        calc_sc(n, fault=fault, case="max", inverse_y=False, sequence_results=True)
+    pd.testing.assert_frame_equal(net.res_bus_sc, expected.res_bus_sc, rtol=1e-9, atol=1e-9)
+
+
+@pytest.mark.parametrize("side", ["hv", "lv"])
+@pytest.mark.parametrize("vector_group", ["ZNyn", "ZNd", "ZNy", "Zd"])
+@pytest.mark.parametrize("fault", ["1ph", "2ph-e"])
+def test_a_zigzag_transformers_branch_ends_carry_its_current_to_earth(fault, vector_group, side):
+    # Kirchhoff in the zero sequence at the faulted bus: the fault, the external grid and the transformer's end
+    net, buses = between_two_grids(vector_group)
+    calc_sc(net, bus=buses[side], fault=fault, case="max", branch_results=True, sequence_results=True)
+    into_fault, into_grid, into_trafo = [
+        res["ikss0%s_ka" % end] * np.exp(1j * np.deg2rad(res["ikss0%s_degree" % end])) for res, end in (
+            (net.res_bus_sc.loc[buses[side]], ""), (net.res_ext_grid_sc.loc[0 if side == "hv" else 1], ""),
+            (net.res_trafo_sc.loc[0], "_" + side))]
+    assert abs(into_fault + into_grid + into_trafo) <= 1e-9 * abs(into_fault)
+    assert (abs(into_trafo) > 0.1) == (side == "hv" or vector_group == "ZNyn")
+
+
+@pytest.mark.parametrize("neutral", [{}, {"rn_ohm": 0.5, "xn_ohm": 2.}, {**HV_NEUTRAL, **LV_NEUTRAL}])
+@pytest.mark.parametrize("vector_group", [*EARTHED_WINDING, "Dd"])
+@pytest.mark.parametrize("fault", ["1ph", "2ph-e"])
+def test_the_faults_to_earth_do_not_depend_on_the_networks_base(fault, vector_group, neutral):
+    found = []
+    for sn_mva in (1., 10., 100.):
+        net, _ = between_two_grids(vector_group, sn_mva=sn_mva, **neutral)
+        calc_sc(net, fault=fault, case="max", branch_results=True, sequence_results=True)
+        # a current of none has the rounding's angle
+        found.append([net[table].drop(columns=[c for c in net[table] if c.endswith("degree")])
+                      for table in ("res_bus_sc", "res_trafo_sc", "res_ext_grid_sc")])
+    for tables in found[1:]:
+        for table, expected in zip(tables, found[0]):
+            pd.testing.assert_frame_equal(table, expected, rtol=1e-9, atol=1e-9)
+
+
+@pytest.mark.parametrize("vector_group", ["ZNyn", "ZNd", "YNyn"])
+def test_a_transformer_out_of_service_is_computed_whatever_its_data(vector_group):
+    expected, _ = between_two_grids(vector_group, "out of service")
+    net = without_zero_sequence(deepcopy(expected), "trafo", absent=False)
+    for n in (expected, net):
+        calc_sc(n, fault="1ph", case="max", inverse_y=False, sequence_results=True)
+    pd.testing.assert_frame_equal(net.res_bus_sc, expected.res_bus_sc)
+    assert (net.res_bus_sc.ikss_ka > 0).all()
 
 
 @pytest.mark.parametrize("element", list(TWO_ENDS))

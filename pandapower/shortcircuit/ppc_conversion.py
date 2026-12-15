@@ -137,12 +137,9 @@ def _missing_zero_sequence_data(net, ppc):
           else ["rtf0_pu", "xtf0_pu"], other="to_bus")
 
     groups = vector_groups("trafo")
-    # the zero sequence earths the lv bus by a ZNyn's star whatever its branch is, and cannot hold a NaN there
-    nan_star = (groups == "znyn") & np.any([np.isnan(column("trafo", c)) for c in (
-        "mag0_percent", "mag0_rx", "si0_hv_partial")], axis=0)
     check("trafo", "hv_bus", lambda k: ["vector_group"] if groups[k] in ("", *OPEN_VECTOR_GROUPS) else
           ["vector_group", "vk0_percent", "vkr0_percent", "mag0_percent", "mag0_rx", "si0_hv_partial"],
-          other="lv_bus", held=_energized_branches(net, ppc, "trafo") | nan_star)
+          other="lv_bus", held=_energized_branches(net, ppc, "trafo"))
 
     # a trafo3w with an earthed winding needs its zero-sequence pairs, and a star leg of zero impedance on an
     # earthed or delta winding is refused; one with a zigzag winding is not held (_zero_sequence_not_held)
@@ -291,8 +288,8 @@ def _add_sgen_sc_z(net, ppc):
         y_wd_pu = 1 / z_wd_complex_pu.values
 
         bus_idx, sgen_gs, sgen_bs = _sum_by_group(sgen_buses_ppc, y_wd_pu.real, y_wd_pu.imag)
-        ppc['bus'][bus_idx, GS] = sgen_gs
-        ppc['bus'][bus_idx, BS] = sgen_bs
+        ppc['bus'][bus_idx, GS] += sgen_gs
+        ppc['bus'][bus_idx, BS] += sgen_bs
 
         # add kappa for peak current
         ppc['bus'][sgen_buses_ppc, KAPPA] = sgen_wd.kappa.values
@@ -312,8 +309,8 @@ def _add_sgen_sc_z(net, ppc):
         y_g_pu = 1 / z_g_complex_pu.values
 
         bus_idx, sgen_gs, sgen_bs = _sum_by_group(sgen_buses_ppc, y_g_pu.real, y_g_pu.imag)
-        ppc['bus'][bus_idx, GS] = sgen_gs
-        ppc['bus'][bus_idx, BS] = sgen_bs
+        ppc['bus'][bus_idx, GS] += sgen_gs
+        ppc['bus'][bus_idx, BS] += sgen_bs
 
 
 def _add_gen_sc_z_kg_ks(net, ppc):

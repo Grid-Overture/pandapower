@@ -4,13 +4,17 @@
 # and Energy System Technology (IEE), Kassel. All rights reserved.
 
 import numpy as np
+import pandas as pd
 import pytest
 
 from pandapower.create import create_empty_network, create_bus, create_ext_grid, create_transformer, create_sgen, \
     create_buses, create_transformer_from_parameters, create_line_from_parameters, create_lines_from_parameters, \
-    create_sgens, create_line
+    create_sgens, create_line, create_gen, create_load, create_motor
 from pandapower.pypower.idx_brch import BR_R, BR_X
+from pandapower.pypower.idx_bus import GS, BS
+from pandapower.run import runpp
 from pandapower.shortcircuit.calc_sc import calc_sc
+from pandapower.test.shortcircuit.test_iec60909_4 import iec_60909_4
 
 
 def simplest_test_grid(generator_type, step_up_trafo=False):
@@ -391,6 +395,117 @@ def test_wind_power_station_unit():
     assert np.isclose(net.res_bus_sc.at[0, 'skss_mw'], skss_block_mw, rtol=0, atol=1e-9)
     assert np.isclose(net.res_bus_sc.at[0, 'rk_ohm'], z_block.real, rtol=0, atol=1e-9)
     assert np.isclose(net.res_bus_sc.at[0, 'xk_ohm'], z_block.imag, rtol=0, atol=1e-9)
+
+
+Z_LINE = 5. * (0.12 + 0.39j)
+KAPPA_WD = 1.7
+
+
+def create_source(net, bus, source, p_mw=0.):
+    """A source at a 20 kV bus."""
+    if source == "ext_grid":
+        create_ext_grid(net, bus, s_sc_max_mva=500., s_sc_min_mva=300., rx_max=0.1, rx_min=0.1, x0x_max=1.2,
+                        x0x_min=1.2, r0x0_max=0.1, r0x0_min=0.1)
+    elif source == "gen":
+        create_gen(net, bus, p_mw=10., vn_kv=20., sn_mva=50., xdss_pu=0.2, rdss_ohm=0.08, cos_phi=0.8)
+    elif source == "motor":
+        create_motor(net, bus, pn_mech_mw=2., cos_phi=0.9, cos_phi_n=0.9, efficiency_n_percent=95., vn_kv=20.,
+                     rx=0.1, lrc_pu=6.)
+    elif source == "async":
+        create_sgen(net, bus, p_mw=p_mw, sn_mva=2.5, generator_type="async", current_source=False, rx=0.1, lrc_pu=5.)
+    else:
+        create_sgen(net, bus, p_mw=p_mw, sn_mva=2.5, generator_type="async_doubly_fed", current_source=False, rx=0.1,
+                    max_ik_ka=0.388, kappa=KAPPA_WD)
+
+
+def source_admittance(source, case):
+    """The admittance of create_source's sources in siemens, by hand."""
+    c = 1.1 if case == "max" else 1.
+    if source == "gen":  # K_G Z_G, IEC 60909-0:2001, eq. (17) and (18)
+        return (1 + 0.2 * 0.6) / 1.1 / (0.08 + 1j * 0.2 * 20. ** 2 / 50.)
+    if source == "motor" and case == "min":
+        return 0.
+    z = {"ext_grid": c * 20. ** 2 / (500. if case == "max" else 300.),
+         "motor": 20. ** 2 / (6. * 2. / (0.95 * 0.9)),
+         "async": 20. ** 2 / (5. * 2.5),
+         "async_doubly_fed": np.sqrt(2) * KAPPA_WD * 20. / (np.sqrt(3) * 0.388)}[source]
+    return np.sqrt(1 + 0.1 ** 2) / ((0.1 + 1j) * z)
+
+
+def fed_through_a_line(sources, p_mw=0.):
+    """20 kV: the sources at bus 0, 5 km of line, an external grid at bus 1."""
+    net = create_empty_network(sn_mva=10)
+    buses = create_buses(net, 2, 20.)
+    create_line_from_parameters(net, *buses, length_km=5., r_ohm_per_km=0.12, x_ohm_per_km=0.39, c_nf_per_km=0.,
+                                max_i_ka=1., r0_ohm_per_km=0.32, x0_ohm_per_km=1.26, c0_nf_per_km=0.,
+                                endtemp_degree=20.)
+    create_source(net, buses[1], "ext_grid")
+    for source in sources:
+        create_source(net, buses[0], source, p_mw=p_mw)
+    return net
+
+
+ASYNCHRONOUS = [("async",), ("async_doubly_fed",), ("async", "async_doubly_fed"), ("async_doubly_fed", "async")]
+
+
+@pytest.mark.parametrize("case", ["max", "min"])
+@pytest.mark.parametrize("sgens", ASYNCHRONOUS)
+@pytest.mark.parametrize("others", [(), ("ext_grid",), ("gen",), ("motor",), ("ext_grid", "gen", "motor")])
+def test_an_asynchronous_sgen_adds_to_the_other_sources_of_its_bus(others, sgens, case):
+    net = fed_through_a_line(others + sgens)
+    calc_sc(net, case=case)
+    c = 1.1 if case == "max" else 1.
+    y = [sum(source_admittance(source, case) for source in others + sgens), source_admittance("ext_grid", case)]
+    expected = [c * 20. / np.sqrt(3) * abs(own + 1 / (Z_LINE + 1 / other)) for own, other in (y, y[::-1])]
+    assert np.allclose(net.res_bus_sc.ikss_ka, expected, rtol=1e-9, atol=0)
+
+
+@pytest.mark.parametrize("case", ["max", "min"])
+@pytest.mark.parametrize("sgens", ASYNCHRONOUS)
+@pytest.mark.parametrize("fault", ["3ph", "2ph", "1ph", "2ph-e"])
+def test_an_asynchronous_sgen_does_not_lower_the_fault_current(fault, sgens, case):
+    without, net = fed_through_a_line(("ext_grid", "gen", "motor")), \
+        fed_through_a_line(("ext_grid", "gen", "motor") + sgens)
+    for n in (without, net):
+        calc_sc(n, fault=fault, case=case)
+    assert (net.res_bus_sc.ikss_ka > without.res_bus_sc.ikss_ka).all()
+
+
+# an external grid, a bus with motors, and the generator buses of both power station units
+@pytest.mark.parametrize("bus", [0, 6, 8, 9])
+@pytest.mark.parametrize("fault", ["3ph", "2ph", "1ph", "2ph-e"])
+def test_an_asynchronous_sgen_counts_as_a_motor_of_its_impedance(fault, bus):
+    peak = fault in ("3ph", "2ph")
+    nets = []
+    for element in ("sgen", "motor"):
+        net = iec_60909_4()
+        if element == "sgen":
+            create_sgen(net, bus, p_mw=0., sn_mva=40., generator_type="async", current_source=False, rx=0.1,
+                        lrc_pu=5.)
+        else:
+            create_motor(net, bus, pn_mech_mw=40., cos_phi=1., cos_phi_n=1., efficiency_n_percent=100.,
+                         vn_kv=net.bus.vn_kv.at[bus], rx=0.1, lrc_pu=5.)
+        calc_sc(net, fault=fault, case="max", ip=peak, ith=peak, sequence_results=True)
+        nets.append(net)
+    for table in ("res_bus_sc", "res_gen_sc", "res_ext_grid_sc"):
+        pd.testing.assert_frame_equal(nets[0][table], nets[1][table], rtol=1e-9, atol=1e-9)
+
+
+@pytest.mark.parametrize("load_mva", [0., 3. + 1.j])
+@pytest.mark.parametrize("sgen", ["async", "async_doubly_fed"])
+def test_an_asynchronous_sgens_power_is_no_admittance_of_the_superposition_method(sgen, load_mva):
+    """
+    The superposition method takes the loads and the static generators' power as admittances: an asynchronous
+    generator is its short-circuit impedance alone, and a load at its bus stays.
+    """
+    net = fed_through_a_line((sgen,), p_mw=2.)
+    if load_mva:
+        create_load(net, 0, p_mw=load_mva.real, q_mvar=load_mva.imag)
+    runpp(net)
+    vm_pu = net.res_bus.vm_pu.at[0]
+    calc_sc(net, bus=0, use_pre_fault_voltage=True)
+    y_mva = source_admittance(sgen, "max") * 20. ** 2 + np.conj(load_mva) / vm_pu ** 2
+    assert np.isclose(complex(*net._ppc["bus"][0, [GS, BS]]), y_mva, rtol=1e-9, atol=0)
 
 
 if __name__ == '__main__':

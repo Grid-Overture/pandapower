@@ -1088,6 +1088,9 @@ def _add_load_sc_impedances_ppc(net, ppc):
     for element_type, sign in (("sgen", -1), ("load", 1)):
 
         element = net[element_type][net._is_elements[element_type]]
+        if element_type == "sgen" and "generator_type" in element:
+            # an asynchronous generator is its short-circuit impedance (_add_sgen_sc_z), not its power as well
+            element = element[~element.generator_type.isin(["async", "async_doubly_fed"])]
 
         if element.empty:
             continue

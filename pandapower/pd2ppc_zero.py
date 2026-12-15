@@ -433,7 +433,10 @@ def _add_trafo_sc_impedance_zero(net, ppc, trafo_df=None, k_st=None):
             #            y = 1/(z0_mag+z0_k).astype(complex)* int(ppc["baseMVA"])#T model
             #            y= (za+zb+zc)/((za+zc)*zb).astype(complex)* int(ppc["baseMVA"])#pi model
             y = (YAB_AN + YBN).astype(complex)
-            y_asym = (1.1547) * y * in_service.values * ppc["baseMVA"] * 2
+            # y is per unit on the network's base, as a branch's admittance is: the
+            # short circuit does not take the base again
+            base = 1. if mode == "sc" else ppc["baseMVA"]
+            y_asym = (1.1547) * y * in_service.values * base * 2
 
         elif vector_group.lower() in ("znyn", "znd", "zny", "zd"):
             # Zigzag earthing transformer. The zigzag (ZN) winding presents a low
@@ -448,9 +451,10 @@ def _add_trafo_sc_impedance_zero(net, ppc, trafo_df=None, k_st=None):
             # with 3*Z_N at the star-point node -- NOT the full HV+LV leakage.
             z0_leak = z0_k          # for zigzag groups z0_k is the bare leakage
             z0_hv = si0_hv_partial * z0_leak + zn_pu
-            ys_hv = (ppc["baseMVA"] * in_service.values / z0_hv).astype(complex)
-            np.add.at(ppc["bus"][:, GS], hv_buses_ppc, ys_hv.real)
-            np.add.at(ppc["bus"][:, BS], hv_buses_ppc, ys_hv.imag)
+            # Both are written on the branch's ends, as the other groups' are: they
+            # follow it behind an open switch and out of the calculation.
+            y_sym = in_service.values / z0_hv * 2 * ppc["branch"][ppc_idx, TAP] ** 2
+            y_asym = -y_sym
             # An earthed-wye secondary (ZNyn) has its OWN zero-sequence path to
             # ground = LV leakage + zero-sequence magnetising impedance (the
             # primary being decoupled). A delta / unearthed-wye secondary (ZNd /
@@ -459,11 +463,7 @@ def _add_trafo_sc_impedance_zero(net, ppc, trafo_df=None, k_st=None):
                 z0_lv = z0_mag + (1.0 - si0_hv_partial) * z0_leak
                 # the star's own neutral impedance (rn_lv_ohm, xn_lv_ohm), 3 Z_N in series
                 z0_lv = z0_lv + 3 * zn_lv_ohm / ((vn_bus_lv ** 2) / net.sn_mva)
-                ys_lv = (ppc["baseMVA"] * in_service.values / z0_lv).astype(complex)
-                np.add.at(ppc["bus"][:, GS], lv_buses_ppc, ys_lv.real)
-                np.add.at(ppc["bus"][:, BS], lv_buses_ppc, ys_lv.imag)
-            y_sym = np.zeros(len(trafos), dtype=np.complex128)
-            y_asym = np.zeros(len(trafos), dtype=np.complex128)
+                y_asym = in_service.values / z0_lv * 2 - y_sym
 
         elif vector_group[-1].isdigit():
             raise ValueError(
