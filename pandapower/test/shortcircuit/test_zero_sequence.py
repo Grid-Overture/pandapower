@@ -16,16 +16,20 @@ The zero-sequence network of the faults to earth, against IEC 60909-0:2001 worke
 - zero-sequence data missing, or a zero-sequence impedance of zero, leave every fault to earth of
   the calculation not computed with a note naming them, instead of raising; the three-phase and
   two-phase faults are as they were;
+- a line, an impedance or a transformer fed from one end alone, whichever it is, is checked the same;
 - PowerFactory's IEEE 9 and IEEE 14 as shipped (lines with r0 = x0 = 0) give no fault to earth and
   no error.
 """
+
+from copy import deepcopy
 
 import numpy as np
 import pandas as pd
 import pytest
 
 from pandapower.create import create_bus, create_empty_network, create_ext_grid, create_gen, \
-    create_impedance, create_line_from_parameters, create_shunt, create_transformer_from_parameters
+    create_impedance, create_line_from_parameters, create_shunt, create_switch, \
+    create_transformer_from_parameters
 from pandapower.shortcircuit.calc_sc import calc_sc
 from pandapower.shortcircuit.results import SC_NOTES
 from pandapower.shortcircuit.currents import NO_EARTH_PATH, ZERO_DATA
@@ -376,6 +380,129 @@ def test_elements_out_of_service_or_without_a_source_are_not_checked():
     line(net, net.bus.index[0], net.bus.index[1], r0=0., x0=0., in_service=False)
     calc_sc(net, fault="1ph", case="max", inverse_y=False, sequence_results=True)
     pd.testing.assert_frame_equal(net.res_bus_sc.loc[expected.bus.index], expected.res_bus_sc)
+
+
+# {element: its two ends, its zero-sequence columns}
+TWO_ENDS = {
+    "line": (("from_bus", "to_bus"), ["r0_ohm_per_km", "x0_ohm_per_km", "c0_nf_per_km"]),
+    "impedance": (("from_bus", "to_bus"), ["rft0_pu", "xft0_pu", "rtf0_pu", "xtf0_pu", "gf0_pu", "bf0_pu", "gt0_pu",
+                                           "bt0_pu"]),
+    "trafo": (("hv_bus", "lv_bus"), ["vk0_percent", "vkr0_percent", "mag0_percent", "mag0_rx", "si0_hv_partial"]),
+}
+BUS_OUT, OPEN_SWITCH, OWN_SWITCH = "bus out of service", "open switch", "open switch at the live end"
+
+
+def fed_from_one_end(element, live, how, vector_group="YNyn"):
+    """
+    (The network, its live bus): an element between two buses, a grid at its end `live` (0: from or hv, 1: to or
+    lv), the other end dead by `how`. An impedance has no switch of its own: its dead end is behind an open
+    switch between buses.
+    """
+    net = create_empty_network(sn_mva=10)
+    b = [create_bus(net, 110), create_bus(net, 20 if element == "trafo" else 110)]
+    grid(net, b[live])
+    if element == "line":
+        line(net, *b)
+    elif element == "trafo":
+        trafo(net, *b, vector_group)
+    else:
+        create_impedance(net, *b, rft_pu=0.01, xft_pu=0.05, sn_mva=10, rft0_pu=0.02, xft0_pu=0.1, rtf0_pu=0.02,
+                         xtf0_pu=0.1, gf0_pu=0., bf0_pu=0., gt0_pu=0., bt0_pu=0.)
+    if how == BUS_OUT:
+        net.bus.loc[b[1 - live], "in_service"] = False
+    elif element == "impedance":
+        create_switch(net, b[1 - live], create_bus(net, 110), et="b", closed=False)
+    else:
+        create_switch(net, b[live if how == OWN_SWITCH else 1 - live], 0, et=element[0], closed=False)
+    return net, b[live]
+
+
+def without_zero_sequence(net, element, absent):
+    columns = TWO_ENDS[element][1]
+    if absent:
+        net[element] = net[element].drop(columns=columns)
+    else:
+        net[element][columns] = np.nan
+    return net
+
+
+def assert_not_computed(net, bus, fault, named):
+    calc_sc(net, fault=fault, case="max", inverse_y=False, sequence_results=True)
+    res = net.res_bus_sc.loc[bus]
+    assert np.isnan(res.ikss_ka) and np.isnan(res.rk0_ohm)
+    assert res.note == ZERO_DATA_NOTE + named
+
+
+@pytest.mark.parametrize("how", [BUS_OUT, OPEN_SWITCH])
+@pytest.mark.parametrize("live", [0, 1])
+@pytest.mark.parametrize("element", list(TWO_ENDS))
+@pytest.mark.parametrize("fault", ["1ph", "2ph-e"])
+def test_an_absent_column_is_named_whichever_end_feeds_the_element(fault, element, live, how):
+    net, bus = fed_from_one_end(element, live, how)
+    without_zero_sequence(net, element, absent=True)
+    assert_not_computed(net, bus, fault, "%s 0 (%s: missing)" % (element, ", ".join(TWO_ENDS[element][1])))
+
+
+@pytest.mark.parametrize("how", [BUS_OUT, OPEN_SWITCH])
+@pytest.mark.parametrize("live", [0, 1])
+@pytest.mark.parametrize("fault", ["1ph", "2ph-e"])
+def test_a_line_of_missing_or_zero_data_is_named_whichever_end_feeds_it(fault, live, how):
+    net, bus = fed_from_one_end("line", live, how)
+    without_zero_sequence(net, "line", absent=False)
+    assert_not_computed(net, bus, fault, "line 0 (r0_ohm_per_km, x0_ohm_per_km, c0_nf_per_km: missing)")
+    net, bus = fed_from_one_end("line", live, how)
+    net.line[["r0_ohm_per_km", "x0_ohm_per_km"]] = 0.
+    assert_not_computed(net, bus, fault, "line 0 (r0_ohm_per_km, x0_ohm_per_km: zero)")
+
+
+@pytest.mark.parametrize("how", [BUS_OUT, OPEN_SWITCH, OWN_SWITCH])
+@pytest.mark.parametrize("fault", ["1ph", "2ph-e"])
+def test_a_znyn_transformers_missing_data_are_named_from_its_star_side(fault, how):
+    # the zero sequence earths its lv bus by the star, whatever the switches and its hv bus are
+    net, bus = fed_from_one_end("trafo", 1, how, vector_group="ZNyn")
+    without_zero_sequence(net, "trafo", absent=False)
+    assert_not_computed(net, bus, fault, "trafo 0 (%s: missing)" % ", ".join(TWO_ENDS["trafo"][1]))
+
+
+@pytest.mark.parametrize("element", ["line", "trafo"])
+@pytest.mark.parametrize("fault", ["1ph", "2ph-e"])
+def test_an_element_behind_its_own_open_switch_at_its_to_or_lv_end_changes_nothing(fault, element):
+    expected, _ = fed_from_one_end(element, 1, OWN_SWITCH)
+    calc_sc(expected, fault=fault, case="max", inverse_y=False, sequence_results=True)
+    net, bus = fed_from_one_end(element, 1, OWN_SWITCH)
+    without_zero_sequence(net, element, absent=False)
+    calc_sc(net, fault=fault, case="max", inverse_y=False, sequence_results=True)
+    pd.testing.assert_frame_equal(net.res_bus_sc, expected.res_bus_sc)
+    assert net.res_bus_sc.ikss_ka.at[bus] > 0 and net.res_bus_sc.note.at[bus] == ""
+
+
+@pytest.mark.parametrize("element", list(TWO_ENDS))
+def test_an_element_of_two_dead_ends_is_not_checked(element):
+    ends = TWO_ENDS[element][0]
+    expected, _ = fed_from_one_end(element, 1, OPEN_SWITCH)
+    live = create_bus(expected, 110)
+    expected.ext_grid["bus"] = live
+    net = deepcopy(expected)
+    without_zero_sequence(net, element, absent=False)
+    for n in (expected, net):
+        calc_sc(n, fault="1ph", case="max", inverse_y=False, sequence_results=True)
+    pd.testing.assert_frame_equal(net.res_bus_sc, expected.res_bus_sc)
+    assert net.res_bus_sc.ikss_ka.at[live] > 0 and net.res_bus_sc.note.at[live] == ""
+    assert net.res_bus_sc.ikss_ka.loc[net[element].loc[0, list(ends)]].isna().all()
+
+
+@pytest.mark.parametrize("absent", [True, False])
+@pytest.mark.parametrize("how", [BUS_OUT, OPEN_SWITCH])
+@pytest.mark.parametrize("element", list(TWO_ENDS))
+@pytest.mark.parametrize("fault", ["3ph", "2ph"])
+def test_missing_data_in_an_element_fed_from_its_to_or_lv_end_leave_the_other_faults_as_they_were(
+        fault, element, how, absent):
+    expected, _ = fed_from_one_end(element, 1, how)
+    calc_sc(expected, fault=fault, case="max", inverse_y=False, sequence_results=True)
+    net, _ = fed_from_one_end(element, 1, how)
+    calc_sc(without_zero_sequence(net, element, absent), fault=fault, case="max", inverse_y=False,
+            sequence_results=True)
+    pd.testing.assert_frame_equal(net.res_bus_sc, expected.res_bus_sc)
 
 
 def test_every_named_element_is_listed_up_to_ten():
