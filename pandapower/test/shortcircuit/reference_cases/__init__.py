@@ -51,6 +51,20 @@ ANGLE_FLOOR = 1e-4
 
 PATH = os.path.dirname(os.path.abspath(__file__))
 
+# the transformers' clocks of each case, by name: PowerTransformerEnd.phaseAngleClock x 30 degrees of each end in
+# the case's CGMES files at the same commit (end 1 the reference), as shift_degree of a trafo and (shift_mv_degree,
+# shift_lv_degree) of a trafo3w. The networks GO Studio hands to pandapower carry none: GO Studio turns its
+# unbalanced results by them itself, and its three-phase results not at all
+CLOCKS = {
+    "ieee9": {"trafo": {"T1": 150., "T2": 150., "T3": 150.}},
+    "ieee14": {"trafo": {"Trf_0004_0007": 0., "Trf_0004_0009": 0., "Trf_0005_0006": 0., "Trf_0007_0008": 0.,
+                         "Trf_0007_0009": 0.}},
+    "tr60909-4-clause-3": {"trafo": {"T1": 150., "T2": 150.}},
+    "tr60909-4-clause-4": {"trafo": {"T1": 150., "T2": 150.}},
+    "tr60909-4-clause-6": {"trafo": {"T1": 150., "T2": 150.},
+                           "trafo3w": {"T3": (0., 150.), "T4": (0., 150.), "T5": (0., 150.), "T6": (0., 150.)}},
+}
+
 
 def read_set(case):
     """The rows of a case's set, without its header lines; empty fields are NaN."""
@@ -81,6 +95,24 @@ def three_phase_angle(res_bus_sc):
     GO Studio rounds its results.
     """
     return -np.degrees(np.arctan2(np.round(res_bus_sc.xk_ohm.values, 6), np.round(res_bus_sc.rk_ohm.values, 6)))
+
+
+def three_phase_turn(res_bus_sc):
+    """
+    The degrees by which the set's three-phase angles at a faulted bus differ from pandapower's exact ones: the
+    rounding of rk_ohm and xk_ohm in three_phase_angle, which GO Studio's branch angles of the fault carry too.
+    """
+    return three_phase_angle(res_bus_sc) + np.degrees(np.arctan2(res_bus_sc.xk_ohm.values, res_bus_sc.rk_ohm.values))
+
+
+def with_clocks(net, case):
+    """The network with its transformers' clocks (CLOCKS) written into shift_degree, shift_mv_degree and
+    shift_lv_degree."""
+    for name, shift in CLOCKS[case].get("trafo", {}).items():
+        net.trafo.loc[net.trafo.name == name, "shift_degree"] = shift
+    for name, (mv, lv) in CLOCKS[case].get("trafo3w", {}).items():
+        net.trafo3w.loc[net.trafo3w.name == name, ["shift_mv_degree", "shift_lv_degree"]] = mv, lv
+    return net
 
 
 def with_unit_kg(net, lv_tol_percent=LV_TOL_PERCENT):
