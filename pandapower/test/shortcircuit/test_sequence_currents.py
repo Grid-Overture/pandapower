@@ -259,7 +259,7 @@ def test_current_sources_add_to_ikss_only():
 
 
 @pytest.mark.parametrize("option", [{"r_fault_ohm": 1.}, {"x_fault_ohm": 1.}, {"use_pre_fault_voltage": True},
-                                    {"branch_results": True}, {"ip": True}, {"ith": True}])
+                                    {"ip": True}, {"ith": True}])
 def test_2ph_e_options_not_implemented(option):
     net = network()
     with pytest.raises(NotImplementedError):

@@ -1,6 +1,7 @@
 import pandas as pd
 import pandera.pandas as pa
 
+from pandapower.network_schema.tools.helper import sc_sequence_columns
 from pandapower.network_schema.tools.validation.group_dependency import (
     create_column_group_dependency_validation_func,
     create_column_dependency_checks_from_metadata,
@@ -371,6 +372,7 @@ res_trafo_sc_schema = pa.DataFrameSchema(
         "va_lv_degree": pa.Column(
             float, nullable=True, description="voltage angle at the low voltage (LV) bus [degrees]"
         ),
+        **sc_sequence_columns({"hv": "HV transformer bus", "lv": "LV transformer bus"}),
     },
     strict=False,
 )

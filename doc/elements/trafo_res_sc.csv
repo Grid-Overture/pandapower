@@ -11,3 +11,8 @@ vm_hv_pu;float;voltage magnitude at the high voltage (HV) bus [p.u.]
 va_hv_degree;float;voltage angle at the high voltage (HV) bus [degrees]
 vm_lv_pu;float;voltage magnitude at the low voltage (LV) bus [p.u.]
 va_lv_degree;float;voltage angle at the low voltage (LV) bus [degrees]
+ikss_a_hv_ka, ikss_b_hv_ka, ikss_c_hv_ka, ikss0_hv_ka, ikss1_hv_ka, ikss2_hv_ka;float;initial SC current into the transformer at HV bus, per phase and per sequence (sequence_results) [kA]
+ikss_a_hv_degree ... ikss2_hv_degree;float;its angle, from c Un / sqrt(3) of phase a at the fault, turned by the transformers' clocks (sequence_results) [degree]
+vm_a_hv_pu, vm_b_hv_pu, vm_c_hv_pu, vm0_hv_pu, vm1_hv_pu, vm2_hv_pu;float;voltage at HV bus, per phase and per sequence (sequence_results) [p.u.]
+va_a_hv_degree ... va2_hv_degree;float;its angle, as the currents' (sequence_results) [degree]
+ikss_a_lv_ka ... va2_lv_degree;float;the same at LV bus (sequence_results)

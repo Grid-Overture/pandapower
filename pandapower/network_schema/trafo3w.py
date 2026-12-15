@@ -1,6 +1,7 @@
 import pandas as pd
 import pandera.pandas as pa
 
+from pandapower.network_schema.tools.helper import sc_sequence_columns
 from pandapower.network_schema.tools.validation.group_dependency import (
     create_column_group_dependency_validation_func,
     create_column_dependency_checks_from_metadata,
@@ -222,6 +223,7 @@ res_trafo3w_sc_schema = pa.DataFrameSchema(
             nullable=True,
             description="magnitude of the initial SC current at the low voltage side of the transformer [kA]",
         ),
+        **sc_sequence_columns({"hv": "HV transformer bus", "mv": "MV transformer bus", "lv": "LV transformer bus"}),
     },
     strict=False,
 )

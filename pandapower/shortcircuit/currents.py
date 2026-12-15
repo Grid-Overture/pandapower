@@ -4,12 +4,16 @@
 # and Energy System Technology (IEE), Kassel. All rights reserved.
 import warnings
 
+from collections import deque
+
 import numpy as np
 import pandas as pd
+from scipy.sparse import coo_matrix
+from scipy.sparse.csgraph import connected_components
 
 from pandapower.auxiliary import _sum_by_group
 from pandapower.pypower.idx_bus import BASE_KV, VM, VA
-from pandapower.pypower.idx_brch import TAP
+from pandapower.pypower.idx_brch import TAP, F_BUS, T_BUS
 from pandapower.pypower.idx_brch_sc import IKSS_F, IKSS_T, IP_F, IP_T, ITH_F, ITH_T, \
     PKSS_F, QKSS_F, PKSS_T, QKSS_T, VKSS_MAGN_F, VKSS_MAGN_T, VKSS_ANGLE_F, VKSS_ANGLE_T, IKSS_ANGLE_F, IKSS_ANGLE_T
 from pandapower.pypower.idx_bus_sc import C_MIN, C_MAX, KAPPA, R_EQUIV, IKSS1, IP, ITH, \
@@ -31,6 +35,13 @@ NO_EARTH_PATH = 1  # a fault to earth where the zero sequence has no path to ear
 SOLVED_AS_2PH = 2  # "2ph-e" where the zero sequence has no path to earth: the "2ph" fault
 ZERO_UNSOLVED = 3  # the zero-sequence network could not be factorized or inverted
 IMPEDANCES_CANCEL = 4  # the sequence impedances in series add up to zero
+# with branch_results and return_all_currents, the faults are solved in groups whose per-fault arrays hold
+# about this many entries (n_bus + n_branch per fault), so that a sweep's memory does not grow with it
+BRANCH_RESULTS_ENTRIES = 1e7
+# the per-fault branch arrays of the sequence results: the current into the branch at its from (f) and
+# to (t) end, kA, and the voltage there, per unit, of each sequence
+BRANCH_SEQUENCE_KEYS = tuple("%s%s_%s" % (quantity, sequence, side) for quantity in ("i", "v")
+                             for side in ("f", "t") for sequence in "012")
 
 
 def _phase_currents(i0, i1, i2):
@@ -502,6 +513,7 @@ def _calc_branch_currents(net, ppci, bus_idx):
     # Update bus index for branch results
     if net._options["return_all_currents"]:
         ppci["internal"]["br_res_ks_ppci_bus"] = bus_idx
+        _keep_branch_rows(ppci)
 
 
 def nan_minmax(a, rows, argminmax):
@@ -760,3 +772,306 @@ def _calc_branch_currents_complex(net, ppci, bus_idx):
     # Update bus index for branch results
     if net._options["return_all_currents"]:
         ppci["internal"]["br_res_ks_ppci_bus"] = bus_idx
+        _keep_branch_rows(ppci)
+
+
+def _keep_branch_rows(ppci):
+    """The per-fault branch arrays reduced to the rows chosen by the option branches (branch_rows), if any."""
+    from pandapower.results import BRANCH_RESULTS_KEYS
+    rows = ppci["internal"].get("branch_rows")
+    if rows is None:
+        return
+    for key in BRANCH_RESULTS_KEYS:
+        if key in ppci["internal"] and ppci["internal"][key].shape[0] == ppci["branch"].shape[0]:
+            ppci["internal"][key] = ppci["internal"][key][rows]
+
+
+def _fault_groups(net, ppci, bus_idx):
+    """
+    The faulted ppci buses in the groups they are solved in: a single group, except for the per-fault branch
+    results (branch_results with return_all_currents), whose groups hold at most
+    BRANCH_RESULTS_ENTRIES / (n_bus + n_branch) buses each. The results do not depend on the grouping.
+    """
+    if not (net._options["branch_results"] and net._options["return_all_currents"]):
+        return [bus_idx]
+    size = max(1, int(BRANCH_RESULTS_ENTRIES // (ppci["bus"].shape[0] + ppci["branch"].shape[0])))
+    return [bus_idx[start:start + size] for start in range(0, len(bus_idx), size)]
+
+
+def _switch_ends(net, index):
+    """
+    (external branch row, whether it is the row's from end) of each switch given: the end of its line, trafo or
+    trafo3w at the switch's bus, or the branch of a bus-bus switch with impedance; row -1 for a bus-bus switch
+    whose buses pandapower fuses, whose current is not separable.
+    """
+    lookup = net._pd2ppc_lookups["branch"]
+    switch = net.switch.loc[index]
+    rows = np.full(len(switch), -1, dtype=np.int64)
+    from_end = np.ones(len(switch), dtype=bool)
+    for et, table, columns in (("l", "line", ("from_bus", "to_bus")), ("t", "trafo", ("hv_bus", "lv_bus")),
+                               ("t3", "trafo3w", ("hv_bus", "mv_bus", "lv_bus"))):
+        mask = (switch.et == et).values
+        if not mask.any() or table not in lookup:
+            continue
+        f, _ = lookup[table]
+        position = net[table].index.get_indexer(switch.element.values[mask])
+        elements = net[table].iloc[position]
+        at = switch.bus.values[mask]
+        for leg, column in enumerate(columns):
+            here = elements[column].values == at
+            # a trafo3w's mv and lv legs start at its star: their end at the bus is the to end
+            rows[np.flatnonzero(mask)[here]] = f + (leg * len(net[table]) if table == "trafo3w" else 0) + \
+                position[here]
+            from_end[np.flatnonzero(mask)[here]] = leg == 0 if table == "trafo3w" else column == columns[0]
+    if "switch" in lookup:
+        f, _ = lookup["switch"]
+        with_impedance = np.asarray(net._impedance_bb_switches, dtype=bool)
+        rank = np.cumsum(with_impedance) - 1
+        position = net.switch.index.get_indexer(switch.index)
+        here = with_impedance[position]
+        rows[here] = f + rank[position[here]]
+    return rows, from_end
+
+
+def _chosen_branch_rows(net, ppci):
+    """
+    The internal branch rows of the elements the option branches names ({table: element indices}), every end
+    of each, or None where it names none (every branch).
+    """
+    branches = net._options.get("branches")
+    if branches is None:
+        return None
+    lookup = net._pd2ppc_lookups["branch"]
+    external = []
+    for table, index in branches.items():
+        if table == "switch":
+            rows, _ = _switch_ends(net, index)
+            external.extend(rows[rows >= 0])
+        elif table in lookup:
+            f, _ = lookup[table]
+            position = net[table].index.get_indexer(index)
+            legs = 3 if table == "trafo3w" else 1
+            external.extend(f + leg * len(net[table]) + position for leg in range(legs))
+    external = np.unique(np.concatenate([np.atleast_1d(e) for e in external] or [[]]).astype(np.int64))
+    branch_is = np.asarray(ppci["internal"]["branch_is"], dtype=bool)
+    return (np.cumsum(branch_is) - 1)[external[branch_is[external]]]
+
+
+def _branch_clocks(net, ppci):
+    """
+    The degrees by which each internal branch's to end lags its from end: shift_degree of a trafo, shift_mv_degree
+    and shift_lv_degree of a trafo3w (whose mv and lv legs start at its star), none elsewhere. The short circuit
+    solves without them (calculate_voltage_angles is False); the sequence results turn by them afterwards.
+    """
+    branch_is = np.asarray(ppci["internal"]["branch_is"], dtype=bool)
+    shift = np.zeros(len(branch_is))
+    lookup = net._pd2ppc_lookups["branch"]
+    if "trafo" in lookup and "shift_degree" in net.trafo:
+        f, t = lookup["trafo"]
+        shift[f:t] = net.trafo.shift_degree.values.astype(float)
+    if "trafo3w" in lookup:
+        f, t = lookup["trafo3w"]
+        n = len(net.trafo3w)
+        for leg, column in ((1, "shift_mv_degree"), (2, "shift_lv_degree")):
+            if column in net.trafo3w:
+                shift[f + leg * n:f + (leg + 1) * n] = net.trafo3w[column].values.astype(float)
+    return np.nan_to_num(shift)[branch_is]
+
+
+def _clock_angles(net, ppci):
+    """
+    (theta, island) of every internal bus: the degrees by which its positive sequence leads that of a bus of its
+    island, from the transformers' clocks (_branch_clocks: a branch's to end lags its from end by its shift, as in
+    pandapower's power flow), and the number of its island. An island whose clocks disagree around a loop has no
+    angles (NaN), with a warning naming its transformers.
+    """
+    if "clock_angles" in ppci["internal"]:
+        return ppci["internal"]["clock_angles"]
+    n = ppci["bus"].shape[0]
+    fb = ppci["branch"][:, F_BUS].real.astype(np.int64)
+    tb = ppci["branch"][:, T_BUS].real.astype(np.int64)
+    shift = _branch_clocks(net, ppci)
+    _, island = connected_components(coo_matrix((np.ones(len(fb)), (fb, tb)), shape=(n, n)), directed=False)
+    links = [[] for _ in range(n)]
+    for f, t, degrees in zip(fb, tb, shift):
+        links[f].append((t, -degrees))
+        links[t].append((f, degrees))
+    theta = np.full(n, np.nan)
+    for root in np.unique(island, return_index=True)[1]:
+        theta[root] = 0.
+        waiting = deque([root])
+        while waiting:
+            at = waiting.popleft()
+            for other, degrees in links[at]:
+                if np.isnan(theta[other]):
+                    theta[other] = theta[at] + degrees
+                    waiting.append(other)
+    loop = np.abs((theta[tb] - theta[fb] + shift + 180.) % 360. - 180.) > 1e-6
+    if np.any(loop):
+        logger.warning("The clocks (shift_degree) of %s disagree around a loop: the sequence results at the "
+                       "branches of their island are not computed" %
+                       ", ".join(_branch_names(net, ppci, np.flatnonzero(loop))))
+        theta[np.isin(island, island[fb[loop]])] = np.nan
+    ppci["internal"]["clock_angles"] = theta, island
+    return theta, island
+
+
+def _branch_names(net, ppci, rows):
+    """'table index' of the elements of internal branch rows."""
+    external = np.flatnonzero(ppci["internal"]["branch_is"])[rows]
+    names = []
+    for table, (f, t) in net._pd2ppc_lookups["branch"].items():
+        for row in external[(external >= f) & (external < t)]:
+            names.append("%s %s" % (table, net[table].index[(row - f) % len(net[table])]) if table != "switch"
+                         else "switch row %d" % (row - f))
+    return names
+
+
+def _z_columns(net, ppci, bus_idx):
+    """The columns of Zbus at the ppci buses given, from its inverse or Ybus's factorization."""
+    if net._options["inverse_y"]:
+        return ppci["internal"]["Zbus"][:, bus_idx]
+    solve = ppci["internal"]["ybus_fact"]
+    n = ppci["bus"].shape[0]
+    columns = np.zeros((n, len(bus_idx)), dtype=np.complex128)
+    for ix, b in enumerate(bus_idx):
+        unit = np.zeros(n, dtype=np.complex128)
+        unit[b] = 1.
+        columns[:, ix] = solve(unit)
+    return columns
+
+
+def _zero_rows(ppci, ppci_0, rows):
+    """
+    The zero-sequence ppci's internal rows of positive-sequence internal rows, -1 where it has none: both are
+    built on the same external branch rows.
+    """
+    external = np.flatnonzero(ppci["internal"]["branch_is"])[rows]
+    kept = np.asarray(ppci_0["internal"]["branch_is"], dtype=bool)
+    return np.where(kept[external], np.cumsum(kept)[external] - 1, -1)
+
+
+def _calc_branch_sequences(net, ppci, ppci_0, bus_idx, store):
+    """
+    The sequence results at the branch ends of the faults at the ppci buses bus_idx: for each branch row kept
+    (branch_rows, else every row) and each fault, the current into the branch at its from and its to end (kA)
+    and the voltage there (per unit), of each sequence (BRANCH_SEQUENCE_KEYS).
+
+    The currents into the faults are those of the equivalent voltage source (IKSS_SEQ0 to IKSS_SEQ2, as at the
+    faulted bus). The change of each sequence network, dV = -Z I, gives each branch's current, Yf dV and Yt dV,
+    and each bus's voltage: c + dV(1) in the positive sequence, with the c of the faulted bus at every bus (the
+    pre-fault voltage of the equivalent voltage source), dV(2) and dV(0). Where a fault to earth is solved as
+    "2ph" (no zero-sequence path to earth), V(0) = V(2) at the fault, spread as Z(0)'s column. The positive
+    sequence is then turned by the transformers' clocks between the faulted bus and the branch end, the
+    negative one against them, the zero one not (_clock_angles). A fault not computed, and the branch ends
+    outside its island, are NaN.
+
+    Kept in store["branch_sequences"]: with return_all_currents, the arrays of every fault, appended per group
+    with its faulted buses ("bus"); otherwise, per branch end, those of the fault whose largest phase current
+    there is the largest ("max") or the smallest ("min"). For "2ph-e", pandapower's magnitudes (IKSS_F,
+    IKSS_T, or branch_ikss_f and branch_ikss_t) are the largest phase current at each end, without the clocks,
+    as pandapower's columns of every fault.
+    """
+    if not len(bus_idx):
+        return
+    rows = ppci["internal"].get("branch_rows")
+    if rows is None:
+        rows = np.arange(ppci["branch"].shape[0])
+    bus = ppci["bus"]
+    base_i = bus[:, BASE_KV] * np.sqrt(3) / ppci["baseMVA"]
+    i0, i1, i2 = (bus[bus_idx, magnitude] * np.exp(1j * np.deg2rad(bus[bus_idx, angle])) * base_i[bus_idx]
+                  for magnitude, angle in ((IKSS_SEQ0, PHI_IKSS_SEQ0_DEGREE), (IKSS_SEQ1, PHI_IKSS_SEQ1_DEGREE),
+                                           (IKSS_SEQ2, PHI_IKSS_SEQ2_DEGREE)))
+    note = bus[bus_idx, SC_NOTE]
+    computed = np.isin(note, (0, SOLVED_AS_2PH)) & np.isfinite(i0) & np.isfinite(i1) & np.isfinite(i2)
+    c = bus[bus_idx, C_MIN if net._options["case"] == "min" else C_MAX]
+
+    with np.errstate(divide="ignore", invalid="ignore"):
+        z1 = _z_columns(net, ppci, bus_idx)
+        dv1, dv2 = -z1 * i1, -z1 * i2
+        if ppci_0 is None:
+            dv0 = np.zeros_like(dv1)
+        elif ppci_0["internal"].get("zero_solved", True):
+            z0 = _z_columns(net, ppci_0, bus_idx)
+            dv0 = -z0 * i0
+            unearthed = np.flatnonzero(note == SOLVED_AS_2PH)
+            dv0[:, unearthed] = z0[:, unearthed] / z0[bus_idx[unearthed], unearthed] * \
+                dv2[bus_idx[unearthed], unearthed]
+        else:
+            dv0 = np.full_like(dv1, np.nan)
+
+        branch = ppci["branch"][rows]
+        ends = {"f": branch[:, F_BUS].real.astype(np.int64), "t": branch[:, T_BUS].real.astype(np.int64)}
+        admittances = {"f": ppci["internal"]["Yf"][rows], "t": ppci["internal"]["Yt"][rows]}
+        if ppci_0 is not None:
+            rows_0 = _zero_rows(ppci, ppci_0, rows)
+            in_zero = rows_0 >= 0
+        theta, island = _clock_angles(net, ppci)
+        found, unturned = {}, {}
+        for side, at in ends.items():
+            zero = np.zeros((len(rows), len(bus_idx)), dtype=np.complex128)
+            if ppci_0 is not None:
+                zero[in_zero] = ppci_0["internal"]["Y%s" % side][rows_0[in_zero]] @ dv0
+            unit = base_i[at][:, None]
+            in_island = island[at][:, None] == island[bus_idx][None, :]
+            currents = [zero / unit, admittances[side] @ dv1 / unit, admittances[side] @ dv2 / unit]
+            for s, value in zip("012", currents):
+                unturned["i%s_%s" % (s, side)] = np.where(in_island & computed[None, :], value, np.nan)
+            turn = np.exp(1j * np.deg2rad(theta[at][:, None] - theta[bus_idx][None, :]))
+            values = [currents[0], currents[1] * turn, currents[2] * np.conj(turn),
+                      dv0[at], (c + dv1[at]) * turn, dv2[at] * np.conj(turn)]
+            for key, value in zip(("i0", "i1", "i2", "v0", "v1", "v2"), values):
+                value[~in_island | ~computed[None, :]] = np.nan
+                found["%s_%s" % (key, side)] = value
+
+    if net._options["fault"] == "2ph-e":
+        # pandapower's own columns do not turn
+        _largest_phase_currents(net, ppci, rows, unturned, bus_idx)
+
+    if net._options["return_all_currents"]:
+        kept = store.setdefault("branch_sequences", {"rows": rows, "bus": []})
+        kept["bus"].append(bus_idx)
+        for key in BRANCH_SEQUENCE_KEYS:
+            kept.setdefault(key, []).append(found[key])
+        return
+
+    smallest = net._options["case"] == "min"
+    kept = store.setdefault("branch_sequences", {"rows": rows})
+    every = np.arange(len(rows))
+    for side in ("f", "t"):
+        largest = _largest_phase(found, side)
+        valid = ~np.isnan(largest).all(axis=1)
+        pick = np.zeros(len(rows), dtype=np.int64)
+        if valid.any():
+            pick[valid] = (np.nanargmin if smallest else np.nanargmax)(largest[valid], axis=1)
+        best = np.where(valid, largest[every, pick], np.nan)
+        previous = kept.setdefault("largest_" + side, np.full(len(rows), np.nan))
+        with np.errstate(invalid="ignore"):
+            take = valid & (np.isnan(previous) | ((best < previous) if smallest else (best > previous)))
+        previous[take] = best[take]
+        for key in BRANCH_SEQUENCE_KEYS:
+            if key.endswith("_" + side):
+                kept.setdefault(key, np.full(len(rows), np.nan, dtype=np.complex128))[take] = \
+                    found[key][every, pick][take]
+
+
+def _largest_phase(found, side):
+    """The largest phase current at a branch end, per row and fault; NaN where (next to) none flows."""
+    largest = np.abs(np.array(_phase_currents(*(found["i%s_%s" % (s, side)] for s in "012")))).max(axis=0)
+    largest[~(largest > 1e-10)] = np.nan
+    return largest
+
+
+def _largest_phase_currents(net, ppci, rows, found, bus_idx):
+    """pandapower's branch magnitudes of a "2ph-e" fault: the largest phase current at each end."""
+    largest = {side: _largest_phase(found, side) for side in ("f", "t")}
+    if net._options["return_all_currents"]:
+        ppci["internal"]["branch_ikss_f"] = np.nan_to_num(largest["f"])
+        ppci["internal"]["branch_ikss_t"] = np.nan_to_num(largest["t"])
+        ppci["internal"]["br_res_ks_ppci_bus"] = bus_idx
+    else:
+        minmax = np.nanmin if net._options["case"] == "min" else np.nanmax
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)  # a branch where no fault's current flows
+            ppci["branch"][rows, IKSS_F] = np.nan_to_num(minmax(largest["f"], axis=1))
+            ppci["branch"][rows, IKSS_T] = np.nan_to_num(minmax(largest["t"], axis=1))

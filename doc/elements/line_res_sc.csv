@@ -14,3 +14,8 @@ va_from_degree;float;voltage angle at ""from"" bus [degrees]
 va_to_degree;float;voltage angle at ""to"" bus [degrees]
 ip_ka;float;peak value of the short-circuit current [kA]
 ith_ka;float;equivalent thermal short-circuit current [kA]
+ikss_a_from_ka, ikss_b_from_ka, ikss_c_from_ka, ikss0_from_ka, ikss1_from_ka, ikss2_from_ka;float;initial SC current into the line at ""from"" bus, per phase and per sequence (sequence_results) [kA]
+ikss_a_from_degree ... ikss2_from_degree;float;its angle, from c Un / sqrt(3) of phase a at the fault, turned by the transformers' clocks (sequence_results) [degree]
+vm_a_from_pu, vm_b_from_pu, vm_c_from_pu, vm0_from_pu, vm1_from_pu, vm2_from_pu;float;voltage at ""from"" bus, per phase and per sequence (sequence_results) [p.u.]
+va_a_from_degree ... va2_from_degree;float;its angle, as the currents' (sequence_results) [degree]
+ikss_a_to_ka ... va2_to_degree;float;the same at ""to"" bus (sequence_results)

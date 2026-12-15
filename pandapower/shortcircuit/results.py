@@ -14,7 +14,7 @@ from pandapower.pypower.idx_bus import BUS_TYPE, BASE_KV, NONE
 from pandapower.results_branch import _copy_switch_results_from_branches
 from pandapower.results import BRANCH_RESULTS_KEYS
 from pandapower.shortcircuit.currents import _phase_currents, NO_EARTH_PATH, SOLVED_AS_2PH, ZERO_UNSOLVED, \
-    IMPEDANCES_CANCEL
+    IMPEDANCES_CANCEL, _switch_ends
 
 # res_bus_sc.note of each SC_NOTE
 SC_NOTES = {
@@ -89,6 +89,8 @@ def _extract_results(net, ppc, ppc_0, bus):
             _get_trafo_results(net, ppc)
             _get_trafo3w_results(net, ppc)
             _get_switch_results(net, ppc)
+        if net._options.get("sequence_results", False):
+            _get_branch_sequence_results(net, ppc, bus)
 
 
 def _get_bus_results(net, ppc, ppc_0, bus):
@@ -210,11 +212,26 @@ def _get_switch_results(net, ppc):
         net.res_switch_sc["loading_percent"] = net.res_switch_sc["ikss_ka"].values / net.switch["in_ka"].values * 100
 
 
-def _get_branch_result_from_internal(variable, ppc, ppc_index, f, t):
+def _branch_elements(net, table):
+    """The elements of a branch table given branch results: those the option branches names, else every one."""
+    branches = net._options.get("branches")
+    if branches is None:
+        return net[table].index
+    return pd.Index(np.atleast_1d(branches.get(table, [])), dtype=net[table].index.dtype)
+
+
+def _table_rows(net, table, elements, leg=0):
+    """The ppc branch rows of elements of a branch table; leg 1 and 2 are a trafo3w's mv and lv legs."""
+    f, _ = net._pd2ppc_lookups["branch"][table]
+    return f + leg * len(net[table]) + net[table].index.get_indexer(elements)
+
+
+def _get_branch_result_from_internal(variable, ppc, ppc_index, rows):
+    """A per-fault branch array at the ppc branch rows given and the faulted buses, row by row; NaN without it."""
     if variable in ppc["internal"]:
-        return ppc["internal"][variable].iloc[f:t, :].loc[:, ppc_index].values.real.reshape(-1, 1)
+        return ppc["internal"][variable].reindex(rows, fill_value=0.).loc[:, ppc_index].values.real.reshape(-1, 1)
     else:
-        return np.full((t-f) * len(ppc_index), np.nan, dtype=np.float64)
+        return np.full(len(rows) * len(ppc_index), np.nan, dtype=np.float64)
 
 
 def _get_line_all_results(net, ppc, bus):
@@ -222,63 +239,71 @@ def _get_line_all_results(net, ppc, bus):
 
     bus, ppc_index = _get_bus_ppc_idx_for_br_all_results(net, ppc, bus)
     branch_lookup = net._pd2ppc_lookups["branch"]
+    lines = _branch_elements(net, "line")
 
-    multindex = pd.MultiIndex.from_product([net.res_line_sc.index, bus], names=['line','bus'])
+    multindex = pd.MultiIndex.from_product([lines, bus], names=['line','bus'])
     net.res_line_sc = net.res_line_sc.reindex(multindex)
 
     if "line" in branch_lookup:
-        f, t = branch_lookup["line"]
+        rows = _table_rows(net, "line", lines)
         minmax = np.maximum if case == "max" else np.minimum
 
-        net.res_line_sc["ikss_ka"] = minmax(ppc["internal"]["branch_ikss_f"].iloc[f:t,:].loc[:, ppc_index].values.real.reshape(-1, 1),
-                                            ppc["internal"]["branch_ikss_t"].iloc[f:t,:].loc[:, ppc_index].values.real.reshape(-1, 1))
+        def value(variable):
+            return _get_branch_result_from_internal(variable, ppc, ppc_index, rows)
 
-        net.res_line_sc["ikss_from_ka"] = _get_branch_result_from_internal("branch_ikss_f", ppc, ppc_index, f, t)
-        net.res_line_sc["ikss_from_degree"] = _get_branch_result_from_internal("branch_ikss_angle_f", ppc, ppc_index, f, t)
+        net.res_line_sc["ikss_ka"] = minmax(value("branch_ikss_f"), value("branch_ikss_t"))
 
-        net.res_line_sc["ikss_to_ka"] = _get_branch_result_from_internal("branch_ikss_t", ppc, ppc_index, f, t)
-        net.res_line_sc["ikss_to_degree"] = _get_branch_result_from_internal("branch_ikss_angle_t", ppc, ppc_index, f, t)
+        net.res_line_sc["ikss_from_ka"] = value("branch_ikss_f")
+        net.res_line_sc["ikss_from_degree"] = value("branch_ikss_angle_f")
 
-        net.res_line_sc["p_from_mw"] = _get_branch_result_from_internal("branch_pkss_f", ppc, ppc_index, f, t)
-        net.res_line_sc["q_from_mvar"] = _get_branch_result_from_internal("branch_qkss_f", ppc, ppc_index, f, t)
+        net.res_line_sc["ikss_to_ka"] = value("branch_ikss_t")
+        net.res_line_sc["ikss_to_degree"] = value("branch_ikss_angle_t")
 
-        net.res_line_sc["p_to_mw"] = _get_branch_result_from_internal("branch_pkss_t", ppc, ppc_index, f, t)
-        net.res_line_sc["q_to_mvar"] = _get_branch_result_from_internal("branch_qkss_t", ppc, ppc_index, f, t)
+        net.res_line_sc["p_from_mw"] = value("branch_pkss_f")
+        net.res_line_sc["q_from_mvar"] = value("branch_qkss_f")
 
-        net.res_line_sc["vm_from_pu"] = _get_branch_result_from_internal("branch_vkss_f", ppc, ppc_index, f, t)
-        net.res_line_sc["va_from_degree"] = _get_branch_result_from_internal("branch_vkss_angle_f", ppc, ppc_index, f, t)
+        net.res_line_sc["p_to_mw"] = value("branch_pkss_t")
+        net.res_line_sc["q_to_mvar"] = value("branch_qkss_t")
 
-        net.res_line_sc["vm_to_pu"] = _get_branch_result_from_internal("branch_vkss_t", ppc, ppc_index, f, t)
-        net.res_line_sc["va_to_degree"] = _get_branch_result_from_internal("branch_vkss_angle_t", ppc, ppc_index, f, t)
+        net.res_line_sc["vm_from_pu"] = value("branch_vkss_f")
+        net.res_line_sc["va_from_degree"] = value("branch_vkss_angle_f")
+
+        net.res_line_sc["vm_to_pu"] = value("branch_vkss_t")
+        net.res_line_sc["va_to_degree"] = value("branch_vkss_angle_t")
 
         if net._options["ip"]:
-            net.res_line_sc["ip_ka"] = minmax(ppc["internal"]["branch_ip_f"].iloc[f:t,:].loc[:, ppc_index].values.real.reshape(-1, 1),
-                                              ppc["internal"]["branch_ip_t"].iloc[f:t,:].loc[:, ppc_index].values.real.reshape(-1, 1))
+            net.res_line_sc["ip_ka"] = minmax(value("branch_ip_f"), value("branch_ip_t"))
         if net._options["ith"]:
-            net.res_line_sc["ith_ka"] = minmax(ppc["internal"]["branch_ith_f"].iloc[f:t,:].loc[:, ppc_index].values.real.reshape(-1, 1),
-                                               ppc["internal"]["branch_ith_t"].iloc[f:t,:].loc[:, ppc_index].values.real.reshape(-1, 1))
+            net.res_line_sc["ith_ka"] = minmax(value("branch_ith_f"), value("branch_ith_t"))
 
 def _get_switch_all_results(net, ppc, bus):
     case = net._options["case"]
 
     bus, ppc_index = _get_bus_ppc_idx_for_br_all_results(net, ppc, bus)
     branch_lookup = net._pd2ppc_lookups["branch"]
+    switches = _branch_elements(net, "switch")
 
-    multindex = pd.MultiIndex.from_product([net.res_switch_sc.index, bus], names=['switch','bus'])
+    multindex = pd.MultiIndex.from_product([switches, bus], names=['switch','bus'])
     net.res_switch_sc = net.res_switch_sc.reindex(multindex)
 
     if "switch" in branch_lookup:
-        f, t = branch_lookup["switch"]
+        if net._options.get("branches") is None:
+            f, t = branch_lookup["switch"]
+            rows = np.arange(f, t)
+        else:
+            rows, _ = _switch_ends(net, switches)
         minmax = np.maximum if case == "max" else np.minimum
 
-        net.res_switch_sc["ikss_ka"] = minmax(ppc["internal"]["branch_ikss_f"].iloc[f:t,:].loc[:, ppc_index].values.real.reshape(-1, 1),
-                                            ppc["internal"]["branch_ikss_t"].iloc[f:t,:].loc[:, ppc_index].values.real.reshape(-1, 1))
+        def value(variable):
+            found = _get_branch_result_from_internal(variable, ppc, ppc_index, rows)
+            found[np.repeat(rows < 0, len(ppc_index))] = np.nan  # a fused switch's current is not separable
+            return found
+
+        net.res_switch_sc["ikss_ka"] = minmax(value("branch_ikss_f"), value("branch_ikss_t"))
         if net._options["ip"]:
-            net.res_switch_sc["ip_ka"] = minmax(ppc["internal"]["branch_ip_f"].iloc[f:t,:].loc[:, ppc_index].values.real.reshape(-1, 1),
-                                              ppc["internal"]["branch_ip_t"].iloc[f:t,:].loc[:, ppc_index].values.real.reshape(-1, 1))
+            net.res_switch_sc["ip_ka"] = minmax(value("branch_ip_f"), value("branch_ip_t"))
         if net._options["ith"]:
-            net.res_switch_sc["ith_ka"] = minmax(ppc["internal"]["branch_ith_f"].iloc[f:t,:].loc[:, ppc_index].values.real.reshape(-1, 1),
-                                               ppc["internal"]["branch_ith_t"].iloc[f:t,:].loc[:, ppc_index].values.real.reshape(-1, 1))
+            net.res_switch_sc["ith_ka"] = minmax(value("branch_ith_f"), value("branch_ith_t"))
     
     
 def _get_trafo_results(net, ppc):
@@ -308,13 +333,14 @@ def _get_trafo_all_results(net, ppc, bus):
     bus, ppc_index = _get_bus_ppc_idx_for_br_all_results(net, ppc, bus)
     branch_lookup = net._pd2ppc_lookups["branch"]
 
-    multindex = pd.MultiIndex.from_product([net.res_trafo_sc.index, bus], names=['trafo', 'bus'])
+    trafos = _branch_elements(net, "trafo")
+    multindex = pd.MultiIndex.from_product([trafos, bus], names=['trafo', 'bus'])
     net.res_trafo_sc = net.res_trafo_sc.reindex(multindex)
 
     if "trafo" in branch_lookup:
-        f, t = branch_lookup["trafo"]
-        net.res_trafo_sc["ikss_hv_ka"] = ppc["internal"]["branch_ikss_f"].iloc[f:t,:].loc[:, ppc_index].values.real.reshape(-1, 1)
-        net.res_trafo_sc["ikss_lv_ka"] = ppc["internal"]["branch_ikss_t"].iloc[f:t,:].loc[:, ppc_index].values.real.reshape(-1, 1)
+        rows = _table_rows(net, "trafo", trafos)
+        net.res_trafo_sc["ikss_hv_ka"] = _get_branch_result_from_internal("branch_ikss_f", ppc, ppc_index, rows)
+        net.res_trafo_sc["ikss_lv_ka"] = _get_branch_result_from_internal("branch_ikss_t", ppc, ppc_index, rows)
 
 
 def _get_trafo3w_results(net, ppc):
@@ -333,14 +359,116 @@ def _get_trafo3w_all_results(net, ppc, bus):
     bus, ppc_index = _get_bus_ppc_idx_for_br_all_results(net, ppc, bus)
     branch_lookup = net._pd2ppc_lookups["branch"]
 
-    multindex = pd.MultiIndex.from_product([net.res_trafo3w_sc.index, bus], names=['trafo3w', 'bus'])
+    trafos = _branch_elements(net, "trafo3w")
+    multindex = pd.MultiIndex.from_product([trafos, bus], names=['trafo3w', 'bus'])
     net.res_trafo3w_sc = net.res_trafo3w_sc.reindex(multindex)
 
     if "trafo3w" in branch_lookup:
-        f, t = branch_lookup["trafo3w"]
-        hv = int(f + (t - f) / 3)
-        mv = int(f + 2 * (t - f) / 3)
-        lv = t
-        net.res_trafo3w_sc["ikss_hv_ka"] = ppc["internal"]["branch_ikss_f"].iloc[f:hv,:].loc[:, ppc_index].values.real.reshape(-1, 1)
-        net.res_trafo3w_sc["ikss_mv_ka"] = ppc["internal"]["branch_ikss_t"].iloc[hv:mv, :].loc[:, ppc_index].values.real.reshape(-1, 1)
-        net.res_trafo3w_sc["ikss_lv_ka"] = ppc["internal"]["branch_ikss_t"].iloc[mv:lv, :].loc[:, ppc_index].values.real.reshape(-1, 1)
+        for leg, (column, side) in enumerate((("ikss_hv_ka", "f"), ("ikss_mv_ka", "t"), ("ikss_lv_ka", "t"))):
+            rows = _table_rows(net, "trafo3w", trafos, leg)
+            net.res_trafo3w_sc[column] = _get_branch_result_from_internal("branch_ikss_%s" % side, ppc, ppc_index,
+                                                                          rows)
+
+
+# a branch current (kA) or voltage (per unit) below this is none, as pandapower's branch currents take it
+NO_VALUE = 1e-10
+# each branch table's ends: (name, leg, the side of the leg's row: f its from end, t its to end)
+BRANCH_ENDS = {
+    "line": (("from", 0, "f"), ("to", 0, "t")),
+    "trafo": (("hv", 0, "f"), ("lv", 0, "t")),
+    "trafo3w": (("hv", 0, "f"), ("mv", 1, "t"), ("lv", 2, "t")),
+    "impedance": (("from", 0, "f"), ("to", 0, "t")),
+}
+
+
+def _sequence_columns(end, currents, voltages=None):
+    """
+    {column: values} of an end's sequence results: the currents (I0, I1, I2) in kA, and the voltages (V0, V1, V2)
+    per unit, per phase and per sequence. A value below NO_VALUE, or a phase below 1e-9 of the largest, is the
+    components' rounding: none, at 0 degrees.
+    """
+    suffix = "_%s" % end if end else ""
+    columns = {}
+    for values, magnitude, angle, unit in ((currents, "ikss", "ikss", "ka"), (voltages, "vm", "va", "pu")):
+        if values is None:
+            continue
+        values = np.array(values)
+        phases = np.array(_phase_currents(*values))
+        with np.errstate(invalid="ignore"):
+            values[np.abs(values) < NO_VALUE] = 0.
+            phases[(np.abs(phases) <= 1e-9 * np.abs(phases).max(axis=0, initial=0.)) |
+                   (np.abs(phases) < NO_VALUE)] = 0.
+        for names, parts in ((("_a", "_b", "_c"), phases), (("0", "1", "2"), values)):
+            for name, value in zip(names, parts):
+                columns["%s%s%s_%s" % (magnitude, name, suffix, unit)] = np.abs(value)
+                columns["%s%s%s_degree" % (angle, name, suffix)] = np.angle(value, deg=True)
+    return columns
+
+
+def _get_branch_sequence_results(net, ppc, bus):
+    """
+    The sequence results at the ends of every line, trafo, trafo3w, impedance and switch (those the option
+    branches names), from the arrays _calc_branch_sequences keeps: per element, or per element and faulted bus
+    with return_all_currents. A switch gives the current from its bus toward its element; an open one none, and
+    a bus-bus switch whose buses pandapower fuses NaN.
+    """
+    kept = ppc["internal"].get("branch_sequences")
+    all_currents = net._options["return_all_currents"]
+    branch_is = np.asarray(ppc["internal"]["branch_is"], dtype=bool)
+    position = np.full(len(branch_is), -1, dtype=np.int64)  # ppc branch row -> its row in the kept arrays
+    if kept is not None:
+        position[np.flatnonzero(branch_is)[kept["rows"]]] = np.arange(len(kept["rows"]))
+    if all_currents:
+        bus, ppc_index = _get_bus_ppc_idx_for_br_all_results(net, ppc, bus)
+        faulted = np.concatenate(kept["bus"]) if kept is not None else np.array([], dtype=np.int64)
+        column = {b: ix for ix, b in enumerate(faulted)}
+        columns = np.array([column.get(b, -1) for b in ppc_index], dtype=np.int64)
+    padded = {}  # key -> the kept array with a last row (and column) of NaN, which -1 picks
+
+    def values(key, rows):
+        if key not in padded:
+            if all_currents:
+                found = np.concatenate(kept[key], axis=1) if kept is not None else np.empty((0, 0))
+                padded[key] = np.full((found.shape[0] + 1, found.shape[1] + 1), np.nan, dtype=np.complex128)
+                padded[key][:-1, :-1] = found
+            else:
+                found = kept[key] if kept is not None else np.empty(0)
+                padded[key] = np.r_[found, np.nan].astype(np.complex128)
+        where = np.full(len(rows), -1, dtype=np.int64)
+        if kept is not None:
+            where[rows >= 0] = position[rows[rows >= 0]]
+        if all_currents:
+            return padded[key][np.ix_(where, columns)].ravel()
+        return padded[key][where]
+
+    def end_values(rows, side):
+        return ([values("i%s_%s" % (s, side), rows) for s in "012"],
+                [values("v%s_%s" % (s, side), rows) for s in "012"])
+
+    lookup = net._pd2ppc_lookups["branch"]
+    for table, ends in BRANCH_ENDS.items():
+        if not len(net[table]) or table not in lookup:
+            continue
+        elements = _branch_elements(net, table)
+        found = {}
+        for end, leg, side in ends:
+            found.update(_sequence_columns(end, *end_values(_table_rows(net, table, elements, leg), side)))
+        res = "res_%s_sc" % table
+        if table == "impedance":
+            index = pd.MultiIndex.from_product([elements, bus], names=["impedance", "bus"]) if all_currents \
+                else elements
+            net[res] = pd.DataFrame(index=index, dtype=np.float64)
+        net[res] = pd.concat([net[res], pd.DataFrame(found, index=net[res].index)], axis=1)
+
+    if len(net.switch):
+        switches = _branch_elements(net, "switch")
+        rows, from_end = _switch_ends(net, switches)
+        currents_f, _ = end_values(rows, "f")
+        currents_t, _ = end_values(rows, "t")
+        repeat = len(columns) if all_currents else 1
+        from_end = np.repeat(from_end, repeat)
+        currents = [np.where(from_end, f, t) for f, t in zip(currents_f, currents_t)]
+        open_switch = np.repeat(~net.switch.closed.loc[switches].values.astype(bool), repeat)
+        currents = [np.where(open_switch, 0., c) for c in currents]
+        net.res_switch_sc = pd.concat([net.res_switch_sc, pd.DataFrame(_sequence_columns(None, currents),
+                                                                       index=net.res_switch_sc.index)], axis=1)

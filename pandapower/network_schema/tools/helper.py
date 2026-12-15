@@ -1,4 +1,37 @@
 import pandera as pa
+import pandera.pandas as pap
+
+
+def sc_sequence_columns(ends: dict) -> dict:
+    """
+    The optional columns calc_sc(sequence_results=True) adds to a branch's short-circuit results, per end:
+    the current into the branch and the bus voltage, per phase and per sequence, with angle.
+
+    Args:
+        ends (dict): {end: description}, e.g. {"from": "“from” bus"}.
+
+    Returns:
+        dict: {column name: pandera column}.
+    """
+    parts = (("_a", "phase a"), ("_b", "phase b"), ("_c", "phase c"), ("0", "zero sequence"),
+             ("1", "positive sequence"), ("2", "negative sequence"))
+    reference = "from c Un / sqrt(3) of phase a at the fault, turned by the transformers' clocks"
+    columns = {}
+    for end, where in ends.items():
+        for part, what in parts:
+            for magnitude, angle, unit, quantity in (("ikss", "ikss", "ka", "initial SC current into the branch"),
+                                                     ("vm", "va", "pu", "voltage")):
+                label = "kA" if unit == "ka" else "p.u."
+                columns[f"{magnitude}{part}_{end}_{unit}"] = pap.Column(
+                    float, nullable=True, required=False,
+                    description=f"{quantity} at {where}, {what}, with sequence_results [{label}]"
+                )
+                columns[f"{angle}{part}_{end}_degree"] = pap.Column(
+                    float, nullable=True, required=False,
+                    description=f"angle of the {quantity} at {where}, {what}, with sequence_results "
+                                f"[degree, {reference}]"
+                )
+    return columns
 
 
 def get_dtypes(schema: pa.DataFrameSchema, required_only: bool = True) -> dict:
