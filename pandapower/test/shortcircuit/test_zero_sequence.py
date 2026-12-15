@@ -492,6 +492,18 @@ def test_a_znyn_transformers_missing_data_are_named_from_its_star_side(fault, ho
     assert_not_computed(net, bus, fault, "trafo 0 (%s: missing)" % ", ".join(TWO_ENDS["trafo"][1]))
 
 
+@pytest.mark.parametrize("how", [BUS_OUT, OWN_SWITCH])
+def test_a_znyn_transformer_that_is_no_branch_of_the_calculation_still_takes_vk_percent_for_a_missing_vk0(how):
+    found = []
+    for vk0_percent in (np.nan, 12.):
+        net, _ = fed_from_one_end("trafo", 1, how, vector_group="ZNyn")
+        net.trafo["vk0_percent"] = vk0_percent
+        calc_sc(net, fault="1ph", case="max", inverse_y=False, sequence_results=True)
+        found.append(net.res_bus_sc)
+    pd.testing.assert_frame_equal(*found)
+    assert found[0].ikss_ka.at[1] > 0 and found[0].note.at[1] == ""
+
+
 @pytest.mark.parametrize("element, how", [("line", OWN_SWITCH), ("trafo", OWN_SWITCH), ("trafo", BUS_OUT),
                                           ("impedance", BUS_OUT)])
 @pytest.mark.parametrize("fault", ["1ph", "2ph-e"])
