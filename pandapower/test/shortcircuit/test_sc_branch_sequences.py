@@ -5,8 +5,8 @@
 
 """
 The sequence results at branch ends (sequence_results with branch_results): currents and voltages per phase
-and per sequence with angle, turned by the transformers' clocks; islands without a source; the option branches
-and the faults solved in groups.
+and per sequence with angle, turned by the transformers' clocks; fused switches; islands without a source, with
+and without check_connectivity; the option branches and the faults solved in groups.
 """
 
 import logging
@@ -15,8 +15,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from pandapower.create import create_bus, create_empty_network, create_ext_grid, create_impedance, \
-    create_line_from_parameters, create_switch, create_transformer3w_from_parameters, \
+from pandapower.create import create_bus, create_empty_network, create_ext_grid, create_gen, create_impedance, \
+    create_line_from_parameters, create_motor, create_sgen, create_switch, create_transformer3w_from_parameters, \
     create_transformer_from_parameters
 from pandapower.shortcircuit import currents
 from pandapower.shortcircuit.calc_sc import calc_sc
@@ -216,6 +216,38 @@ def test_an_open_switch_carries_nothing_and_a_fused_one_is_not_computed():
     assert np.isfinite(net.res_line_sc.loc[(other, 2), "ikss1_from_ka"])
 
 
+@pytest.mark.parametrize("count", (1, 3))
+@pytest.mark.parametrize("in_ka", (None, np.nan, 2.))
+@pytest.mark.parametrize("sequence_results", (False, True))
+@pytest.mark.parametrize("fault", FAULTS)
+def test_switches_all_closed_and_fused_have_no_current_and_raise_nothing(fault, sequence_results, in_ka, count):
+    expected, net = network(), network()
+    for _ in range(count):
+        create_switch(net, 1, create_bus(net, 110), et="b")
+    if in_ka is None:
+        net.switch = net.switch.drop(columns="in_ka")
+    else:
+        net.switch["in_ka"] = in_ka
+    peak = fault != "2ph-e"
+    for n in (expected, net):
+        run(n, fault, bus=2, return_all_currents=False, sequence_results=sequence_results, ip=peak, ith=peak)
+    assert len(net.res_switch_sc) == count and "ikss_ka" in net.res_switch_sc
+    assert net.res_switch_sc.isna().all().all()
+    assert ("loading_percent" in net.res_switch_sc) == (in_ka is not None)
+    for table in ("res_bus_sc", "res_line_sc", "res_trafo_sc"):
+        pd.testing.assert_frame_equal(net[table], expected[table], rtol=1e-12)
+
+
+def test_a_fused_switch_beside_a_line_switch_is_as_it_was():
+    net = network()
+    fused = create_switch(net, 1, create_bus(net, 110), et="b", in_ka=2.)
+    at_line = create_switch(net, 1, 0, et="l", in_ka=2.)
+    run(net, "3ph", bus=2, return_all_currents=False)
+    assert np.isnan(net.res_switch_sc.ikss_ka.at[fused])
+    assert net.res_switch_sc.ikss_ka.at[at_line] == net.res_line_sc.ikss_ka.at[0] > 0
+    assert net.res_switch_sc.loading_percent.at[at_line] == net.res_line_sc.ikss_ka.at[0] / 2. * 100
+
+
 def two_islands():
     """network() and a 20 kV island without a source."""
     net = network()
@@ -239,6 +271,76 @@ def test_faults_in_an_island_without_a_source_are_not_computed(fault, return_all
     # with the fed buses as well, theirs are computed
     run(net, fault, bus=[2] + unfed, return_all_currents=return_all_currents, sequence_results=sequence_results)
     assert np.isfinite(net.res_bus_sc.at[2, "ikss_ka"])
+
+
+def line_open_at_both_ends():
+    net = network()
+    k = create_line_from_parameters(net, 0, 1, 2, r_ohm_per_km=0.12, x_ohm_per_km=0.4, c_nf_per_km=0, max_i_ka=1,
+                                    r0_ohm_per_km=0.36, x0_ohm_per_km=1.2, c0_nf_per_km=0, endtemp_degree=80)
+    for bus in (0, 1):
+        create_switch(net, bus, k, et="l", closed=False)
+    return net
+
+
+def island_with_a_motor():
+    net, unfed = two_islands()
+    create_motor(net, unfed[0], pn_mech_mw=1., cos_phi=0.9, efficiency_percent=95., lrc_pu=5., rx=0.1, vn_kv=20.,
+                 cos_phi_n=0.9, efficiency_n_percent=95.)
+    return net
+
+
+def island_with_a_current_source():
+    net, unfed = two_islands()
+    create_sgen(net, unfed[0], p_mw=1., sn_mva=1., k=1.2)
+    return net
+
+
+def lone_bus():
+    net = network()
+    create_bus(net, 110)
+    return net
+
+
+def no_source():
+    net = network()
+    net.ext_grid["in_service"] = False
+    return net
+
+
+@pytest.mark.parametrize("inverse_y", (True, False))
+@pytest.mark.parametrize("make", (network, lone_bus, lambda: two_islands()[0], line_open_at_both_ends,
+                                  island_with_a_motor, island_with_a_current_source, no_source),
+                         ids=("connected", "lone bus", "two islands", "line open at both ends", "motor island",
+                              "current source island", "no source"))
+@pytest.mark.parametrize("fault", FAULTS)
+def test_without_the_connectivity_check_the_results_are_the_same(fault, make, inverse_y):
+    expected = sc_tables(run(make(), fault, return_all_currents=False, inverse_y=inverse_y))
+    net = make()
+    for _ in range(2):  # on a network not calculated before, and calculated
+        run(net, fault, return_all_currents=False, inverse_y=inverse_y, check_connectivity=False)
+        assert_tables_equal(sc_tables(net), expected)
+
+
+@pytest.mark.parametrize("fault", FAULTS)
+def test_without_the_connectivity_check_an_earlier_calculation_is_not_read(fault):
+    def machines(count, in_service=True):
+        net = network()
+        for _ in range(count):
+            create_gen(net, 2, p_mw=0, sn_mva=50, vn_kv=20, xdss_pu=0.2, rdss_ohm=0.08, cos_phi=0.8,
+                       in_service=in_service)
+        return net
+
+    net = machines(1)
+    run(net, fault)
+    net.gen["in_service"] = False
+    run(net, fault, check_connectivity=False)
+    assert_tables_equal(sc_tables(net), sc_tables(run(machines(1, in_service=False), fault)))
+    # and one more generator than before
+    net = machines(1)
+    run(net, fault)
+    net.gen = machines(2).gen
+    run(net, fault, check_connectivity=False)
+    assert_tables_equal(sc_tables(net), sc_tables(run(machines(2), fault)))
 
 
 @pytest.mark.parametrize("fault", FAULTS)

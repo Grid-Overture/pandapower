@@ -179,7 +179,8 @@ def _pd2ppc(net, sequence=None, **kwargs):
     _branches_with_oos_buses(net, ppc)
     _branches_with_oos_buses(net, ppc, True)
 
-    if check_connectivity:
+    # the short circuit always checks: a part of the network without a source leaves its matrix singular
+    if check_connectivity or mode == "sc":
         if sequence in [None, 1, 2]:
             # sets islands (multiple isolated nodes) out of service
             if mode == "opf":

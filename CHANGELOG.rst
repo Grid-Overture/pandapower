@@ -24,6 +24,10 @@ Change Log
 - [FIXED] short circuit: the admittance of an asynchronous ``sgen`` (``generator_type`` "async" or "async_doubly_fed") is added to that of the other elements at its bus, not written over it; with ``use_pre_fault_voltage=True`` its power is not added as an admittance as well
 - [FIXED] short circuit: the zero-sequence admittances of a trafo with a zigzag high-voltage winding (ZNyn, ZNd, ZNy, Zd) follow its branch: none at a bus behind its own open switch, nor with a bus or the trafo out of service, and its current to earth appears in the branch results
 - [FIXED] short circuit: the zero-sequence impedance of a Yzn trafo no longer depends on ``net.sn_mva``; it was right only with 1 MVA
+- [FIXED] short circuit: ``calc_sc(check_connectivity=False)`` no longer raises, nor takes the elements in service from an earlier calculation of the network; the connectivity check always runs in the short circuit, and the results are those of ``check_connectivity=True``
+- [FIXED] short circuit: a line, impedance or trafo that carries nothing in a fault to earth (out of service, with both ends dead, behind its own open switch, or a trafo or impedance with a bus out of service) needs no zero-sequence data, whichever end is energized, and no longer raises where the column is absent from the table
+- [FIXED] short circuit: ``mag0_percent`` of 0 and ``si0_hv_partial`` of 0 or 1 no longer raise in a fault to earth; they are computed as the T model with a leg of no impedance, and where they leave an earthed winding with no impedance to earth the faults to earth are not computed (NaN) and the ``note`` names the trafo and the columns
+- [FIXED] short circuit: ``branch_results=True`` no longer raises where the only switches are closed bus-bus switches with ``z_ohm`` of 0; their ``ikss_ka`` is NaN
 
 [3.5.6] - 2026-10-07
 -------------------------------

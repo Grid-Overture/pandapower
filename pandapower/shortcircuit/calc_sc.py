@@ -101,6 +101,9 @@ def calc_sc(net, bus=None,
 
         **branch_results** (bool, False) defines if short-circuit results should also be generated for branches
 
+        **check_connectivity** (bool, True) has no effect: the parts of the network without a source are always
+        looked for, and their faults are not computed, because the calculation cannot hold them
+
         **return_all_currents** (bool, False) applies only if branch_results=True, if True short-circuit currents for
         each (branch, bus) tuple is returned otherwise only the max/min is returned
 
