@@ -135,6 +135,27 @@ def test_kirchhoff_with_a_fault_impedance(fault):
 
 
 @pytest.mark.parametrize("case", ["max", "min"])
+@pytest.mark.parametrize("fault", FAULTS)
+@pytest.mark.parametrize("bus", [0, 1, 2])
+def test_kirchhoff_with_asynchronous_sgens(bus, fault, case):
+    """
+    Asynchronous sgens have no source results: what the other sources and the branch ends leave of the fault
+    current is the sgens' share, their admittance times the bus's voltage change -Z(1) I, none in the zero sequence.
+    """
+    net = _radial()
+    create_sgen(net, bus, p_mw=0., sn_mva=2.5, generator_type="async", current_source=False, rx=0.1, lrc_pu=5.)
+    create_sgen(net, bus, p_mw=0., sn_mva=2.5, generator_type="async_doubly_fed", current_source=False, rx=0.1,
+                max_ik_ka=0.388, kappa=1.7)
+    calc_sc(net, bus=bus, fault=fault, case=case, branch_results=True, sequence_results=True)
+    z_sgens = np.array([20. ** 2 / (5. * 2.5), np.sqrt(2) * 1.7 * 20. / (np.sqrt(3) * 0.388)])
+    y = np.sum(np.sqrt(1 + 0.1 ** 2) / ((0.1 + 1j) * z_sgens))
+    res = net.res_bus_sc.loc[bus]
+    for s, (left, into_fault) in _residual(net, bus).items():
+        share = 0. if s == "0" else -complex(res.rk_ohm, res.xk_ohm) * into_fault * y
+        assert abs(left + share) <= 1e-9 * max(abs(into_fault), 1.)
+
+
+@pytest.mark.parametrize("case", ["max", "min"])
 def test_a_source_alone_gives_its_own_current(case):
     """
     A three-phase fault at a source's bus: the source alone gives c Un / (sqrt(3) Z), into the source, at 180

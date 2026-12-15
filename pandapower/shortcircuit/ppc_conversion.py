@@ -291,8 +291,8 @@ def _add_sgen_sc_z(net, ppc):
         y_wd_pu = 1 / z_wd_complex_pu.values
 
         bus_idx, sgen_gs, sgen_bs = _sum_by_group(sgen_buses_ppc, y_wd_pu.real, y_wd_pu.imag)
-        ppc['bus'][bus_idx, GS] = sgen_gs
-        ppc['bus'][bus_idx, BS] = sgen_bs
+        ppc['bus'][bus_idx, GS] += sgen_gs
+        ppc['bus'][bus_idx, BS] += sgen_bs
 
         # add kappa for peak current
         ppc['bus'][sgen_buses_ppc, KAPPA] = sgen_wd.kappa.values
@@ -312,8 +312,8 @@ def _add_sgen_sc_z(net, ppc):
         y_g_pu = 1 / z_g_complex_pu.values
 
         bus_idx, sgen_gs, sgen_bs = _sum_by_group(sgen_buses_ppc, y_g_pu.real, y_g_pu.imag)
-        ppc['bus'][bus_idx, GS] = sgen_gs
-        ppc['bus'][bus_idx, BS] = sgen_bs
+        ppc['bus'][bus_idx, GS] += sgen_gs
+        ppc['bus'][bus_idx, BS] += sgen_bs
 
 
 def _add_gen_sc_z_kg_ks(net, ppc):
