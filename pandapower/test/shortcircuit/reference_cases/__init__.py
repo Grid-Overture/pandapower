@@ -49,7 +49,12 @@ ATOL = 1e-5
 DEGREE_TOL = 1e-3
 ANGLE_FLOOR = 1e-4
 
-PATH = os.path.dirname(os.path.abspath(__file__))
+# the locations of clause 6 whose zero sequence goes through its three-winding transformers, whose windings
+# GO Studio wires by their role (earthed, delta, open) where pandapower's vector groups leave every leg open
+THREE_WINDING_ZERO = {"tr60909-4-clause-6": ["1", "2", "3", "4", "5", "6", "7"]}
+GO_834 = "three-winding transformers by winding role in the zero sequence: GO-834"
+
+PATH =os.path.dirname(os.path.abspath(__file__))
 
 # the transformers' clocks of each case, by name: PowerTransformerEnd.phaseAngleClock x 30 degrees of each end in
 # the case's CGMES files at the same commit (end 1 the reference), as shift_degree of a trafo and (shift_mv_degree,

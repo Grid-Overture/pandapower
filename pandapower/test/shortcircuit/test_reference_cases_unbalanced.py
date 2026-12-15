@@ -12,14 +12,11 @@ import pytest
 from pandapower.shortcircuit import calc_sc
 from pandapower.shortcircuit.currents import SOLVED_AS_2PH
 from pandapower.shortcircuit.results import SC_NOTES
-from pandapower.test.shortcircuit.reference_cases import CASES, LV_TOL_PERCENT, STUDY_CASES, load_network, \
-    locations, mismatches, read_set
+from pandapower.test.shortcircuit.reference_cases import CASES, GO_834, LV_TOL_PERCENT, STUDY_CASES, \
+    THREE_WINDING_ZERO, load_network, locations, mismatches, read_set
 
 # the set's fault types and pandapower's
 FAULTS = {"2ph": "2ph", "2ph-e": "2ph-e", "1ph-e": "1ph"}
-# the locations of clause 6 whose zero sequence goes through its three-winding transformers, whose windings
-# GO Studio wires by their role (earthed, delta, open) where pandapower's vector groups leave every leg open
-THREE_WINDING_ZERO = {"tr60909-4-clause-6": ["1", "2", "3", "4", "5", "6", "7"]}
 
 
 def expected_rows(case, study_case, fault, three_winding_zero=False):
@@ -38,7 +35,7 @@ def test_unbalanced_ikss_equals_the_set(case, study_case, fault):
     _check_against_the_set(case, study_case, fault, rows, expected)
 
 
-@pytest.mark.xfail(strict=True, reason="three-winding transformers by winding role in the zero sequence: GO-834")
+@pytest.mark.xfail(strict=True, reason=GO_834)
 @pytest.mark.parametrize("fault", ["2ph-e", "1ph-e"])
 @pytest.mark.parametrize("study_case", STUDY_CASES)
 @pytest.mark.parametrize("case", list(THREE_WINDING_ZERO))
