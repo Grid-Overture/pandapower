@@ -17,7 +17,8 @@ Each folder ``<case>/`` holds:
   out of service in the minimum case. The generators carry each machine's own data (sn_mva = SrG,
   vn_kv = UrG, xdss_pu, rdss_ohm, cos_phi, pg_percent), not the data GO Studio writes so that
   pandapower's K_G is 1 (see ``with_unit_kg``). In tr60909-4-clause-6 they also hold the
-  zero-sequence data GO Studio writes into the network for a fault to earth. The table
+  zero-sequence data GO Studio writes into the network for a fault to earth, every trafo3w as Yyy (their
+  windings are in ``WINDINGS``). The table
   ``reference_location`` maps each location name of the set to its bus (several names can share
   a bus).
 
@@ -49,10 +50,19 @@ ATOL = 1e-5
 DEGREE_TOL = 1e-3
 ANGLE_FLOOR = 1e-4
 
-# the locations of clause 6 whose zero sequence goes through its three-winding transformers, whose windings
-# GO Studio wires by their role (earthed, delta, open) where pandapower's vector groups leave every leg open
-THREE_WINDING_ZERO = {"tr60909-4-clause-6": ["1", "2", "3", "4", "5", "6", "7"]}
-GO_834 = "three-winding transformers by winding role in the zero sequence: GO-834"
+# the windings of each case's three-winding transformers, by name: the vector group of their ends'
+# PowerTransformerEnd.connectionKind (Yn with TransformerEnd.grounded true as YN, Yn not grounded as Y) and the
+# neutral impedance (TransformerEnd.rground, xground) of each earthed winding, in the case's CGMES files at the
+# same commit. The networks GO Studio hands to pandapower write every trafo3w as Yyy: GO Studio wires their legs
+# in the zero sequence by these roles itself
+WINDINGS = {
+    "tr60909-4-clause-6": {
+        "T3": ("YNyd", {"rn_hv_ohm": 0., "xn_hv_ohm": 0.}),
+        "T4": ("Yynd", {"rn_mv_ohm": 0., "xn_mv_ohm": 0.}),
+        "T5": ("Yyd", {}),
+        "T6": ("Yynd", {"rn_mv_ohm": 0., "xn_mv_ohm": 100.}),
+    },
+}
 
 PATH =os.path.dirname(os.path.abspath(__file__))
 
@@ -117,6 +127,16 @@ def with_clocks(net, case):
         net.trafo.loc[net.trafo.name == name, "shift_degree"] = shift
     for name, (mv, lv) in CLOCKS[case].get("trafo3w", {}).items():
         net.trafo3w.loc[net.trafo3w.name == name, ["shift_mv_degree", "shift_lv_degree"]] = mv, lv
+    return net
+
+
+def with_windings(net, case):
+    """The network with its three-winding transformers' windings (WINDINGS): vector_group and neutral impedances."""
+    for name, (vector_group, neutrals) in WINDINGS.get(case, {}).items():
+        rows = net.trafo3w.name == name
+        net.trafo3w.loc[rows, "vector_group"] = vector_group
+        for column, value in neutrals.items():
+            net.trafo3w.loc[rows, column] = value
     return net
 
 

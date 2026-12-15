@@ -11,8 +11,8 @@ import pandas as pd
 import pytest
 
 from pandapower.shortcircuit import calc_sc
-from pandapower.test.shortcircuit.reference_cases import CASES, GO_834, LV_TOL_PERCENT, STUDY_CASES, \
-    THREE_WINDING_ZERO, load_network, locations, mismatches, read_set, three_phase_turn, with_clocks
+from pandapower.test.shortcircuit.reference_cases import CASES, LV_TOL_PERCENT, STUDY_CASES, load_network, \
+    locations, mismatches, read_set, three_phase_turn, with_clocks, with_windings
 
 # the set's fault types and pandapower's
 FAULTS = {"3ph": "3ph", "2ph": "2ph", "2ph-e": "2ph-e", "1ph-e": "1ph"}
@@ -76,21 +76,12 @@ def test_source_currents_equal_the_set(case, study_case, fault):
     _check_against_the_set(case, study_case, fault)
 
 
-@pytest.mark.xfail(strict=True, reason=GO_834)
-@pytest.mark.parametrize("fault", ["2ph-e", "1ph-e"])
-@pytest.mark.parametrize("study_case", STUDY_CASES)
-@pytest.mark.parametrize("case", list(THREE_WINDING_ZERO))
-def test_faults_to_earth_through_three_winding_transformers_equal_the_set(case, study_case, fault):
-    _check_against_the_set(case, study_case, fault, three_winding_zero=True)
-
-
-def _check_against_the_set(case, study_case, fault, three_winding_zero=False):
-    """The set's source rows of a fault, those whose fault goes through a three-winding zero sequence or the others."""
+def _check_against_the_set(case, study_case, fault):
+    """The set's source rows of a fault."""
     rows = read_set(case)
     rows = rows[(rows.case == study_case) & (rows.fault == fault)]
-    through = rows.location.isin(THREE_WINDING_ZERO.get(case, [])) & (fault in ("2ph-e", "1ph-e"))
-    rows = rows[through == three_winding_zero]
-    net = load_network(case, study_case)
+    # the three-winding transformers with the windings GO Studio wires them by
+    net = with_windings(load_network(case, study_case), case)
     expected = _source_rows(net, rows)
     # GO Studio turns no clock in a three-phase fault: its networks as they are
     if fault != "3ph":
