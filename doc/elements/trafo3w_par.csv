@@ -31,8 +31,8 @@ tap_pos;integer;;current position of tap changer
 tap_changer_type;string;"""Ratio"", ""Symmetrical"", ""Ideal"", ""Tabular""";specifies the tap changer type
 tap_dependency_table;boolean;True / False;whether the transformer parameters (voltage ratio, angle, impedance) are adjusted dependent on the tap position of the transformer
 id_characteristic_table;integer;:math:`\geq` 0;references the id_characteristic index from the trafo_characteristic_table
-vector_group;string;"three of ""YN"", ""Y"", ""D"", ""ZN"", ""Z"", e.g. ""YNynd""";connection of the high, medium and low voltage windings (required for the zero sequence of the short circuit: an earthed star YN joins its bus to the star point through 3 Z_N, a delta D earths the star point, a star Y is open; a zigzag is not held)
-rn_hv_ohm;float;:math:`\geq` 0;neutral earthing resistance of the high voltage winding in ohm (an earthed star; 0 where not given)
+vector_group;string;"three of ""YN"", ""Y"", ""D"", ""ZN"", ""Z"", e.g. ""YNynd""";connection of the high, medium and low voltage windings (required for the zero sequence of the short circuit: an earthed star YN joins its bus to the star point through 3 Z_N, a delta D earths the star point, a star Y is open, a zigzag is not held)
+rn_hv_ohm;float;:math:`\geq` 0;neutral earthing resistance of the high voltage winding in ohm (an earthed star, 0 where not given)
 xn_hv_ohm;float;;neutral earthing reactance of the high voltage winding in ohm
 rn_mv_ohm;float;:math:`\geq` 0;neutral earthing resistance of the medium voltage winding in ohm
 xn_mv_ohm;float;;neutral earthing reactance of the medium voltage winding in ohm
