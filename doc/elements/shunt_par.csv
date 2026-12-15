@@ -9,3 +9,5 @@ max_step*;integer;:math:`\geq` 1;maximum allowed step of shunt
 in_service*;boolean;True / False;specifies if the shunt is in service
 step_dependency_table;boolean;True / False;whether the shunt parameters (q_mvar, p_mw) are adjusted dependent on the step of the shunt
 id_characteristic_table;integer;:math:`\geq` 0;references the id_characteristic index from the shunt_characteristic_table
+rn_ohm***;float;:math:`\geq` 0;resistance of an earthing impedance (neutral reactor or resistor) in ohm: in the zero sequence of the short circuit an admittance to earth of 1 / (3 (R + jX)); 0 where only xn_ohm is given
+xn_ohm***;float;;reactance of an earthing impedance in ohm; 0 where only rn_ohm is given

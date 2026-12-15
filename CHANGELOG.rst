@@ -12,6 +12,11 @@ Change Log
 - [ADDED] short circuit: with ``sequence_results=True`` and ``branch_results=True``, every end of a line, trafo, trafo3w, impedance (new ``res_impedance_sc``) and switch gives the current and the bus voltage per phase and per sequence with angle, for the four fault types, the angles turned by the transformers' clocks; ``fault="2ph-e"`` takes branch results
 - [ADDED] short circuit: ``calc_sc(branches=...)`` names the elements whose branch results are computed with ``return_all_currents=True``, and the faults are solved in groups, so that a sweep over every bus keeps its memory bounded
 - [FIXED] short circuit: faults only in a part of the network without a source, or with ``branch_results`` and ``return_all_currents`` in a network without a source, no longer raise; they are not computed (NaN)
+- [FIXED] short circuit: a generator no longer gives its bus a zero-sequence path to earth of (1000 + 1000j) Un² ohm (Un in kV); a part of the zero-sequence network with no path to earth (behind a delta winding) is found and has Z(0) infinite, instead of a singular matrix
+- [FIXED] short circuit: the zero-sequence admittance of an external grid is added to that of other elements at its bus, not written over it
+- [FIXED] short circuit: a transformer whose vk0_percent or vkr0_percent is 0 takes its own vk_percent or vkr_percent, whatever the other transformers of its vector group have
+- [ADDED] short circuit: generators earthed at their star point (``gen.earthed``, ``r0_ohm``, ``x0_ohm``, ``rn_ohm``, ``xn_ohm``: K_G Z(0) + 3 Z_N), earthing impedances on ``shunt`` (``rn_ohm``, ``xn_ohm``: 3 Z_N) and a neutral impedance per transformer winding (``rn_hv_ohm``, ``xn_hv_ohm``, ``rn_lv_ohm``, ``xn_lv_ohm``) in the zero sequence
+- [FIXED] short circuit: zero-sequence data missing (a column absent or NaN) or giving a zero-sequence impedance of zero no longer raise; the faults to earth are not computed (NaN) and the ``note`` names the elements and columns
 
 [3.5.6] - 2026-10-07
 -------------------------------

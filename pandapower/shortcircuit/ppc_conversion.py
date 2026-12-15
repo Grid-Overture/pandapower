@@ -8,6 +8,7 @@ import numpy as np
 import pandas as pd
 
 from pandapower.pd2ppc import _pd2ppc, _ppc2ppci
+from pandapower.pd2ppc_zero import _earthed
 from pandapower.auxiliary import _add_auxiliary_elements, _sum_by_group
 from pandapower.build_branch import get_trafo_values, _transformer_correction_factor
 from pandapower.pypower.idx_bus import GS, BS, BASE_KV
@@ -60,6 +61,90 @@ def _check_sc_data_integrity(net):
         for col in ("oltc", ):
             if col not in net.trafo.columns:
                 net.trafo[col] = False
+
+
+# the elements named in full by _missing_zero_sequence_data; the others are counted
+NAMED_ELEMENTS = 10
+# trafo vector groups without a zero-sequence path, which need no zero-sequence data
+OPEN_VECTOR_GROUPS = ("yy", "yd", "dy", "dd")
+
+
+def _missing_zero_sequence_data(net):
+    """
+    The elements in service at an energized bus whose zero-sequence data, needed for the faults to
+    earth, are missing (a column absent or NaN) or give a zero-sequence impedance of zero, as a text
+    "line 3 (r0_ohm_per_km, x0_ohm_per_km: zero); ext_grid 0 (x0x_max: missing)"; "" where there
+    are none. The zero-sequence admittance matrix cannot hold a branch or an admittance to earth of
+    no impedance, nor a NaN.
+    """
+    case = net._options["case"]
+    energized = net._is_elements_final["bus_is_idx"]
+    found = []
+
+    def check(table, at, columns, rows=None, zero=None, zero_columns=None):
+        # columns: the columns every row needs, or a function of the row giving them
+        df = net[table]
+        if not len(df):
+            return
+        selected = df.in_service.values.astype(bool) & np.isin(df[at].values, energized)
+        if rows is not None:
+            selected &= rows
+        for k in np.flatnonzero(selected):
+            needed = columns(k) if callable(columns) else columns
+            absent = [c for c in needed if c not in df.columns or pd.isna(df[c].values[k])]
+            if absent:
+                found.append("%s %s (%s: missing)" % (table, df.index[k], ", ".join(absent)))
+            elif zero is not None and zero(k):
+                found.append("%s %s (%s: zero)" % (table, df.index[k], ", ".join(zero_columns(k))))
+
+    def column(table, name, default=np.nan):
+        df = net[table]
+        return df[name].values.astype(float) if name in df.columns else np.full(len(df), default)
+
+    def vector_groups(table):
+        df = net[table]
+        groups = df.vector_group.values if "vector_group" in df.columns else np.full(len(df), np.nan)
+        return np.array([g.lower() if isinstance(g, str) else "" for g in groups])
+
+    line_r0, line_x0 = column("line", "r0_ohm_per_km"), column("line", "x0_ohm_per_km")
+    check("line", "from_bus", ["r0_ohm_per_km", "x0_ohm_per_km", "c0_nf_per_km"],
+          zero=lambda k: line_r0[k] == 0 and line_x0[k] == 0,
+          zero_columns=lambda k: ["r0_ohm_per_km", "x0_ohm_per_km"])
+
+    impedance = {c: column("impedance", c) for c in ("rft0_pu", "xft0_pu", "rtf0_pu", "xtf0_pu")}
+    check("impedance", "from_bus", ["rft0_pu", "xft0_pu", "rtf0_pu", "xtf0_pu", "gf0_pu", "bf0_pu", "gt0_pu",
+                                    "bt0_pu"],
+          zero=lambda k: (impedance["rft0_pu"][k] == 0 and impedance["xft0_pu"][k] == 0) or
+          (impedance["rtf0_pu"][k] == 0 and impedance["xtf0_pu"][k] == 0),
+          zero_columns=lambda k: ["rft0_pu", "xft0_pu"] if impedance["rft0_pu"][k] == impedance["xft0_pu"][k] == 0
+          else ["rtf0_pu", "xtf0_pu"])
+
+    groups = vector_groups("trafo")
+    check("trafo", "hv_bus", lambda k: ["vector_group"] if groups[k] in ("", *OPEN_VECTOR_GROUPS) else
+          ["vector_group", "vk0_percent", "vkr0_percent", "mag0_percent", "mag0_rx", "si0_hv_partial"])
+
+    groups3w = vector_groups("trafo3w")
+    check("trafo3w", "hv_bus", lambda k: ["vector_group"] if set(groups3w[k]) <= set("dy") else
+          ["vector_group"] + ["vk%s0_%s_percent" % (r, s) for r in ("", "r") for s in ("hv", "mv", "lv")])
+
+    x0x = column("ext_grid", "x0x_%s" % case)
+    check("ext_grid", "bus", ["x0x_%s" % case, "r0x0_%s" % case], zero=lambda k: x0x[k] == 0,
+          zero_columns=lambda k: ["x0x_%s" % case])
+
+    if len(net.gen) and "earthed" in net.gen.columns:
+        r0, x0 = column("gen", "r0_ohm"), column("gen", "x0_ohm")
+        rn, xn = np.nan_to_num(column("gen", "rn_ohm")), np.nan_to_num(column("gen", "xn_ohm"))
+        check("gen", "bus", ["r0_ohm", "x0_ohm"], rows=_earthed(net.gen),
+              zero=lambda k: r0[k] == 0 and x0[k] == 0 and rn[k] == 0 and xn[k] == 0,
+              zero_columns=lambda k: ["r0_ohm", "x0_ohm", "rn_ohm", "xn_ohm"])
+
+    rn, xn = column("shunt", "rn_ohm"), column("shunt", "xn_ohm")
+    check("shunt", "bus", [], rows=~(np.isnan(rn) & np.isnan(xn)),
+          zero=lambda k: np.nan_to_num(rn[k]) == 0 and np.nan_to_num(xn[k]) == 0,
+          zero_columns=lambda k: ["rn_ohm", "xn_ohm"])
+
+    more = len(found) - NAMED_ELEMENTS
+    return "; ".join(found[:NAMED_ELEMENTS]) + (" and %d more" % more if more > 0 else "")
 
 
 def _add_kt(net, ppc):

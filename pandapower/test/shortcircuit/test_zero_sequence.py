@@ -1,0 +1,396 @@
+# -*- coding: utf-8 -*-
+
+# Copyright (c) 2016-2026 by University of Kassel and Fraunhofer Institute for Energy Economics
+# and Energy System Technology (IEE), Kassel. All rights reserved.
+
+"""
+The zero-sequence network of the faults to earth, against IEC 60909-0:2001 worked by hand:
+
+- an unearthed machine has no zero-sequence path to earth, however many share a bus, and a part of
+  the network behind a delta winding has none in any bus order;
+- an earthed machine is K_G Z(0) + 3 Z_N to earth (eq. 20), an earthing impedance on a shunt is
+  3 Z_N to earth, and both add to an external grid on the same bus;
+- each transformer takes its own vk0_percent and vkr0_percent, or its own vk_percent and
+  vkr_percent where they are 0, whatever the other transformers of its vector group have;
+- the neutral impedance of each winding of a two-winding transformer;
+- zero-sequence data missing, or a zero-sequence impedance of zero, leave every fault to earth of
+  the calculation not computed with a note naming them, instead of raising; the three-phase and
+  two-phase faults are as they were;
+- PowerFactory's IEEE 9 and IEEE 14 as shipped (lines with r0 = x0 = 0) give no fault to earth and
+  no error.
+"""
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from pandapower.create import create_bus, create_empty_network, create_ext_grid, create_gen, \
+    create_impedance, create_line_from_parameters, create_shunt, create_transformer_from_parameters
+from pandapower.shortcircuit.calc_sc import calc_sc
+from pandapower.shortcircuit.results import SC_NOTES
+from pandapower.shortcircuit.currents import NO_EARTH_PATH, ZERO_DATA
+from pandapower.test.shortcircuit.reference_cases import load_network
+
+SQRT3 = np.sqrt(3)
+C_MAX = 1.1
+ZERO_DATA_NOTE = SC_NOTES[ZERO_DATA] + ": "
+
+
+def grid(net, bus, s_sc_mva=2000., rx=0.1, x0x=1.2, r0x0=0.1):
+    return create_ext_grid(net, bus, s_sc_max_mva=s_sc_mva, s_sc_min_mva=s_sc_mva * 0.75, rx_max=rx, rx_min=rx,
+                           x0x_max=x0x, r0x0_max=r0x0, x0x_min=x0x, r0x0_min=r0x0)
+
+
+def grid_impedances(c, s_sc_mva=2000., rx=0.1, x0x=1.2, r0x0=0.1, vn_kv=110.):
+    """Z(1) and Z(0) of an external grid in ohms, as pandapower writes it."""
+    x1 = c * vn_kv ** 2 / s_sc_mva / np.sqrt(1 + rx ** 2)
+    return complex(rx * x1, x1), complex(r0x0 * x0x * x1, x0x * x1)
+
+
+def line(net, f, t, r0=0.36, x0=1.2, **kwargs):
+    return create_line_from_parameters(net, f, t, 10, r_ohm_per_km=0.12, x_ohm_per_km=0.4, c_nf_per_km=0,
+                                       max_i_ka=1, r0_ohm_per_km=r0, x0_ohm_per_km=x0, c0_nf_per_km=0,
+                                       endtemp_degree=80, **kwargs)
+
+
+def trafo(net, hv, lv, vector_group, vn_lv_kv=20., vk0_percent=11., vkr0_percent=0.5, **kwargs):
+    return create_transformer_from_parameters(
+        net, hv, lv, sn_mva=40, vn_hv_kv=110, vn_lv_kv=vn_lv_kv, vk_percent=12, vkr_percent=0.5, pfe_kw=0,
+        i0_percent=0, shift_degree=150, vector_group=vector_group, vk0_percent=vk0_percent,
+        vkr0_percent=vkr0_percent, mag0_percent=100, mag0_rx=0, si0_hv_partial=0.9, **kwargs)
+
+
+def k_t(vk_percent=12., vkr_percent=0.5, c=C_MAX):
+    """IEC 60909-0:2001, eq. (12a): K_T = 0.95 cmax / (1 + 0.6 x_T)."""
+    x_t = np.sqrt(vk_percent ** 2 - vkr_percent ** 2) / 100
+    return 0.95 * c / (1 + 0.6 * x_t)
+
+
+def trafo_z0(vn_kv, vk0_percent=11., vkr0_percent=0.5, sn_mva=40., case="max"):
+    """A transformer's Z(0) in ohms at vn_kv, with K_T in the maximum case."""
+    z = complex(vkr0_percent, np.sqrt(vk0_percent ** 2 - vkr0_percent ** 2)) / 100 * vn_kv ** 2 / sn_mva
+    return z * (k_t() if case == "max" else 1.)
+
+
+def single_phase(res, c, vn_kv):
+    """IEC 60909-0:2001, eq. (52), from the Z(1) and Z(0) the results give."""
+    return SQRT3 * c * vn_kv / abs(2 * complex(res.rk_ohm, res.xk_ohm) + complex(res.rk0_ohm, res.xk0_ohm))
+
+
+def zero_impedance(res):
+    return complex(res.rk0_ohm, res.xk0_ohm)
+
+
+def machine(net, bus, **kwargs):
+    return create_gen(net, bus, p_mw=0, sn_mva=50, vn_kv=20, xdss_pu=0.2, rdss_ohm=0.08, cos_phi=0.8, **kwargs)
+
+
+def k_g(c=C_MAX, xdss_pu=0.2, cos_phi=0.8):
+    """IEC 60909-0:2001, eq. (18), with Un = UrG."""
+    return c / (1 + xdss_pu * np.sqrt(1 - cos_phi ** 2))
+
+
+def unearthed_machines(count):
+    """A 110 kV grid and a YNd transformer whose 20 kV bus holds `count` unearthed machines."""
+    net = create_empty_network(sn_mva=10)
+    hv, lv = create_bus(net, 110), create_bus(net, 20)
+    grid(net, hv)
+    trafo(net, hv, lv, "YNd")
+    for _ in range(count):
+        machine(net, lv)
+    return net, hv, lv
+
+
+@pytest.mark.parametrize("count", [1, 2, 3])
+@pytest.mark.parametrize("inverse_y", [True, False])
+def test_unearthed_machines_on_one_bus_give_no_path_to_earth(count, inverse_y):
+    net, hv, lv = unearthed_machines(count)
+    calc_sc(net, fault="1ph", case="max", inverse_y=inverse_y, sequence_results=True)
+    res = net.res_bus_sc.loc[lv]
+    assert res.ikss_ka == 0.
+    assert res.rk0_ohm == np.inf
+    assert res.note == SC_NOTES[NO_EARTH_PATH]
+    # the high-voltage side sees the grid and the YN winding, as without the machines
+    z0 = 1 / (1 / grid_impedances(C_MAX)[1] + 1 / trafo_z0(110.))
+    assert np.isclose(zero_impedance(net.res_bus_sc.loc[hv]), z0, rtol=1e-10, atol=0)
+
+    calc_sc(net, fault="2ph", case="max", inverse_y=inverse_y)
+    two_phase = net.res_bus_sc.ikss_ka.copy()
+    calc_sc(net, fault="2ph-e", case="max", inverse_y=inverse_y, sequence_results=True)
+    assert np.isclose(net.res_bus_sc.ikss_ka.at[lv], two_phase.at[lv], rtol=1e-12, atol=0)
+
+
+def delta_side_of_two_buses(order):
+    """
+    A 110 kV grid, a YNd transformer to a 20 kV side of two buses joined by a line, and a Dyn
+    transformer from that side to 0.4 kV: the 20 kV side has no path to earth. The buses are
+    numbered in `order`.
+    """
+    net = create_empty_network(sn_mva=10)
+    hv, lv, mv2, lv2 = (create_bus(net, vn_kv, index=k) for vn_kv, k in zip((110, 20, 20, 0.4), order))
+    grid(net, hv)
+    trafo(net, hv, lv, "YNd")
+    line(net, lv, mv2)
+    create_transformer_from_parameters(net, mv2, lv2, sn_mva=0.63, vn_hv_kv=20, vn_lv_kv=0.4, vk_percent=6,
+                                       vkr_percent=1, pfe_kw=0, i0_percent=0, vector_group="Dyn", vk0_percent=6,
+                                       vkr0_percent=1, mag0_percent=100, mag0_rx=0, si0_hv_partial=0.9)
+    return net, hv, lv, mv2, lv2
+
+
+@pytest.mark.parametrize("order", [(0, 1, 2, 3), (3, 2, 1, 0), (1, 3, 0, 2), (2, 0, 3, 1), (0, 3, 1, 2), (3, 1, 2, 0)])
+def test_a_delta_side_of_several_buses_has_no_path_to_earth_in_any_bus_order(order):
+    net, hv, lv, mv2, lv2 = delta_side_of_two_buses(order)
+    calc_sc(net, fault="1ph", case="max", inverse_y=False, sequence_results=True)
+    res = net.res_bus_sc
+    for bus in (lv, mv2):
+        assert res.ikss_ka.at[bus] == 0. and res.note.at[bus] == SC_NOTES[NO_EARTH_PATH]
+    z0_hv = 1 / (1 / grid_impedances(C_MAX)[1] + 1 / trafo_z0(110.))
+    assert np.isclose(zero_impedance(res.loc[hv]), z0_hv, rtol=1e-10, atol=0)
+    assert np.isclose(res.ikss_ka.at[hv], single_phase(res.loc[hv], C_MAX, 110.), rtol=1e-12, atol=0)
+    # the Dyn transformer earths the 0.4 kV bus alone, K_T with the cmax of its low-voltage side
+    z0_lv2 = complex(1, np.sqrt(35)) / 100 * 0.4 ** 2 / 0.63 * k_t(6, 1, c=1.1)
+    assert np.isclose(zero_impedance(res.loc[lv2]), z0_lv2, rtol=1e-10, atol=0)
+    assert np.isclose(res.ikss_ka.at[lv2], single_phase(res.loc[lv2], 1.1, 0.4), rtol=1e-12, atol=0)
+    assert (res.note.loc[[hv, lv2]] == "").all()
+
+
+def earthed_machine_network(rn_ohm=0., xn_ohm=0., with_grid=False):
+    """A 20 kV bus fed by one machine earthed at its star point, and optionally by a 20 kV grid."""
+    net = create_empty_network(sn_mva=10)
+    b = create_bus(net, 20)
+    machine(net, b, earthed=True, r0_ohm=0.05, x0_ohm=0.6, rn_ohm=rn_ohm, xn_ohm=xn_ohm)
+    if with_grid:
+        grid(net, b, s_sc_mva=300.)
+    return net, b
+
+
+@pytest.mark.parametrize("case", ["max", "min"])
+@pytest.mark.parametrize("rn_ohm, xn_ohm", [(0., 0.), (2., 5.)])
+def test_a_machine_earthed_at_its_star_point_feeds_a_fault_to_earth_as_k_g_corrects_it(case, rn_ohm, xn_ohm):
+    net, b = earthed_machine_network(rn_ohm, xn_ohm)
+    calc_sc(net, fault="1ph", case=case, inverse_y=False, sequence_results=True)
+    res = net.res_bus_sc.loc[b]
+    # eq. (20): Z(0)GK = K_G (R(0)G + j X(0)G), and 3 Z_N without K_G; K_G with cmax in both cases
+    z0 = k_g() * complex(0.05, 0.6) + 3 * complex(rn_ohm, xn_ohm)
+    assert np.isclose(zero_impedance(res), z0, rtol=1e-12, atol=0)
+    c = C_MAX if case == "max" else 1.
+    assert np.isclose(res.ikss_ka, single_phase(res, c, 20.), rtol=1e-12, atol=0)
+    assert res.note == ""
+
+
+def test_an_external_grid_and_an_earthed_machine_on_one_bus_add_up():
+    net, b = earthed_machine_network(2., 5., with_grid=True)
+    calc_sc(net, fault="1ph", case="max", inverse_y=False)
+    machine_z0 = k_g() * complex(0.05, 0.6) + 3 * complex(2., 5.)
+    grid_z0 = grid_impedances(C_MAX, s_sc_mva=300., vn_kv=20.)[1]
+    assert np.isclose(zero_impedance(net.res_bus_sc.loc[b]), 1 / (1 / machine_z0 + 1 / grid_z0), rtol=1e-12, atol=0)
+
+
+def earthing_shunt_network(dead_island=False):
+    """A 110 kV grid and a YNd transformer whose 20 kV bus is earthed by an earthing impedance alone."""
+    net, hv, lv = unearthed_machines(0)
+    create_shunt(net, lv, q_mvar=0, rn_ohm=4., xn_ohm=30.)
+    if dead_island:
+        dead = [create_bus(net, 20), create_bus(net, 20)]
+        line(net, *dead)
+        create_shunt(net, dead[0], q_mvar=0, rn_ohm=0., xn_ohm=0.)
+    return net, hv, lv
+
+
+@pytest.mark.parametrize("inverse_y", [True, False])
+def test_an_earthing_impedance_earths_its_bus_with_three_times_its_impedance(inverse_y):
+    net, hv, lv = earthing_shunt_network()
+    calc_sc(net, fault="1ph", case="max", inverse_y=inverse_y, sequence_results=True)
+    res = net.res_bus_sc.loc[lv]
+    assert np.isclose(zero_impedance(res), 3 * complex(4., 30.), rtol=1e-12, atol=0)
+    assert np.isclose(res.ikss_ka, single_phase(res, C_MAX, 20.), rtol=1e-12, atol=0)
+    assert res.note == ""
+
+
+def test_an_earthing_impedance_on_a_dead_island_changes_nothing():
+    alone, _, _ = earthing_shunt_network()
+    calc_sc(alone, fault="1ph", case="max", inverse_y=False)
+    net, hv, lv = earthing_shunt_network(dead_island=True)
+    calc_sc(net, fault="1ph", case="max", inverse_y=False)
+    pd.testing.assert_frame_equal(net.res_bus_sc.loc[[hv, lv]], alone.res_bus_sc.loc[[hv, lv]])
+
+
+def two_transformers(first, second):
+    """A 110 kV grid and two Dyn transformers, each with its own 20 kV bus: (vk0, vkr0) of each."""
+    net = create_empty_network(sn_mva=10)
+    hv = create_bus(net, 110)
+    grid(net, hv)
+    buses = []
+    for vk0_percent, vkr0_percent in (first, second):
+        buses.append(create_bus(net, 20))
+        trafo(net, hv, buses[-1], "Dyn", vk0_percent=vk0_percent, vkr0_percent=vkr0_percent)
+    return net, buses
+
+
+@pytest.mark.parametrize("first, second", [
+    ((11., 0.), (11., 0.4)),
+    ((11., 0.4), (11., 0.)),
+    ((0., 0.4), (11., 0.4)),
+    ((11., 0.4), (0., 0.)),
+])
+def test_each_transformer_takes_its_own_zero_sequence_or_its_own_positive_one(first, second):
+    # pandapower's convention: a vk0_percent (vkr0_percent) of 0 takes vk_percent (vkr_percent), per transformer
+    net, buses = two_transformers(first, second)
+    calc_sc(net, fault="1ph", case="max", inverse_y=False)
+    for bus, (vk0_percent, vkr0_percent) in zip(buses, (first, second)):
+        expected = trafo_z0(20., vk0_percent or 12., vkr0_percent or 0.5)
+        assert np.isclose(zero_impedance(net.res_bus_sc.loc[bus]), expected, rtol=1e-10, atol=0)
+
+
+@pytest.mark.parametrize("vector_group, neutral", [
+    ("YNyn", {"rn_hv_ohm": 3., "xn_hv_ohm": 20., "rn_lv_ohm": 0.5, "xn_lv_ohm": 2.}),
+    ("YNd", {"rn_hv_ohm": 3., "xn_hv_ohm": 20.}),
+    ("Dyn", {"rn_lv_ohm": 0.5, "xn_lv_ohm": 2.}),
+    ("YNd", {"rn_hv_ohm": 3., "xn_hv_ohm": 20., "rn_lv_ohm": 9., "xn_lv_ohm": 9.}),
+])
+def test_a_neutral_impedance_per_winding_is_the_one_neutral_impedance_it_folds_to(vector_group, neutral):
+    """
+    Each winding's neutral impedance where it is earthed; a YNyn's two in series on the high-voltage
+    side, the low-voltage one referred by the rated ratio, as pandapower takes rn_ohm and xn_ohm.
+    """
+    ratio = (110. / 20.) ** 2
+    hv = complex(neutral.get("rn_hv_ohm", 0.), neutral.get("xn_hv_ohm", 0.))
+    lv = complex(neutral.get("rn_lv_ohm", 0.), neutral.get("xn_lv_ohm", 0.))
+    folded = {"YNyn": hv + lv * ratio, "YNd": hv, "Dyn": lv}[vector_group]
+    found = []
+    for columns in (neutral, {"rn_ohm": folded.real, "xn_ohm": folded.imag}):
+        net = create_empty_network(sn_mva=10)
+        b = [create_bus(net, 110), create_bus(net, 20)]
+        grid(net, b[0])
+        grid(net, b[1], s_sc_mva=300.)
+        trafo(net, b[0], b[1], vector_group, **columns)
+        calc_sc(net, fault="1ph", case="max", inverse_y=False)
+        found.append(net.res_bus_sc[["rk0_ohm", "xk0_ohm", "ikss_ka"]])
+    pd.testing.assert_frame_equal(found[0], found[1], rtol=1e-12)
+
+
+def feeder():
+    """
+    A 110 kV grid, a line, a YNd transformer and an earthed 20 kV side (Dyn): every zero-sequence
+    datum given.
+    """
+    net = create_empty_network(sn_mva=10)
+    b = [create_bus(net, 110), create_bus(net, 110), create_bus(net, 20)]
+    grid(net, b[0])
+    line(net, b[0], b[1])
+    trafo(net, b[1], b[2], "Dyn")
+    return net
+
+
+# {case: ({(table, column): value given, None for a column absent}, the element named in the note)}
+CASES = {
+    # a branch of a zero-sequence impedance of zero
+    "line r0 = x0 = 0": ({("line", "r0_ohm_per_km"): 0., ("line", "x0_ohm_per_km"): 0.},
+                         "line 0 (r0_ohm_per_km, x0_ohm_per_km: zero)"),
+    "ext_grid x0x 0": ({("ext_grid", "x0x_max"): 0.}, "ext_grid 0 (x0x_max: zero)"),
+    # data missing: NaN, or a column absent
+    "line r0 NaN": ({("line", "r0_ohm_per_km"): np.nan}, "line 0 (r0_ohm_per_km: missing)"),
+    "line x0 absent": ({("line", "x0_ohm_per_km"): None}, "line 0 (x0_ohm_per_km: missing)"),
+    "ext_grid x0x absent": ({("ext_grid", "x0x_max"): None}, "ext_grid 0 (x0x_max: missing)"),
+    "trafo vk0 NaN": ({("trafo", "vk0_percent"): np.nan}, "trafo 0 (vk0_percent: missing)"),
+    "trafo vector group absent": ({("trafo", "vector_group"): None}, "trafo 0 (vector_group: missing)"),
+}
+
+
+def apply(net, case):
+    for (table, column), value in CASES[case][0].items():
+        if value is None:
+            net[table] = net[table].drop(columns=column)
+        else:
+            net[table][column] = value
+
+
+@pytest.mark.parametrize("case", list(CASES))
+@pytest.mark.parametrize("fault", ["1ph", "2ph-e"])
+def test_zero_sequence_data_missing_or_zero_leave_every_fault_to_earth_not_computed(case, fault):
+    net = feeder()
+    apply(net, case)
+    calc_sc(net, fault=fault, case="max", inverse_y=False, sequence_results=True)
+    res = net.res_bus_sc
+    assert res.ikss_ka.isna().all()
+    assert res.rk0_ohm.isna().all()
+    assert (res.note == ZERO_DATA_NOTE + CASES[case][1]).all()
+
+
+@pytest.mark.parametrize("case", list(CASES))
+@pytest.mark.parametrize("fault", ["3ph", "2ph"])
+def test_zero_sequence_data_missing_or_zero_leave_the_other_faults_as_they_were(case, fault):
+    expected = feeder()
+    calc_sc(expected, fault=fault, case="max", inverse_y=False, sequence_results=True)
+    net = feeder()
+    apply(net, case)
+    calc_sc(net, fault=fault, case="max", inverse_y=False, sequence_results=True)
+    pd.testing.assert_frame_equal(net.res_bus_sc, expected.res_bus_sc)
+
+
+def test_zero_sequence_data_of_zero_in_other_elements_are_named():
+    net = feeder()
+    b = net.bus.index
+    create_impedance(net, b[0], b[1], rft_pu=0.01, xft_pu=0.05, sn_mva=10, rft0_pu=0., xft0_pu=0., rtf0_pu=0.,
+                     xtf0_pu=0., gf0_pu=0., bf0_pu=0., gt0_pu=0., bt0_pu=0.)
+    create_shunt(net, b[2], q_mvar=0, rn_ohm=0., xn_ohm=0.)
+    machine(net, b[2], earthed=True, r0_ohm=np.nan, x0_ohm=0.6)
+    calc_sc(net, fault="1ph", case="max", inverse_y=False, sequence_results=True)
+    assert net.res_bus_sc.ikss_ka.isna().all()
+    assert (net.res_bus_sc.note == ZERO_DATA_NOTE + "impedance 0 (rft0_pu, xft0_pu: zero); gen 0 (r0_ohm: missing); "
+            "shunt 0 (rn_ohm, xn_ohm: zero)").all()
+
+
+def test_a_missing_datum_in_another_island_also_leaves_every_fault_to_earth_not_computed():
+    # GO Studio's rule: the zero-sequence data of the whole calculation
+    net = feeder()
+    other = [create_bus(net, 110), create_bus(net, 110)]
+    grid(net, other[0])
+    line(net, *other, r0=0., x0=0.)
+    calc_sc(net, fault="1ph", case="max", inverse_y=False, sequence_results=True)
+    assert net.res_bus_sc.ikss_ka.isna().all()
+    assert (net.res_bus_sc.note == ZERO_DATA_NOTE + "line 1 (r0_ohm_per_km, x0_ohm_per_km: zero)").all()
+
+
+def test_elements_out_of_service_or_without_a_source_are_not_checked():
+    expected = feeder()
+    calc_sc(expected, fault="1ph", case="max", inverse_y=False, sequence_results=True)
+    net = feeder()
+    dead = [create_bus(net, 110), create_bus(net, 110)]
+    line(net, *dead, r0=np.nan)
+    line(net, net.bus.index[0], net.bus.index[1], r0=0., x0=0., in_service=False)
+    calc_sc(net, fault="1ph", case="max", inverse_y=False, sequence_results=True)
+    pd.testing.assert_frame_equal(net.res_bus_sc.loc[expected.bus.index], expected.res_bus_sc)
+
+
+def test_every_named_element_is_listed_up_to_ten():
+    net = feeder()
+    for _ in range(11):
+        line(net, net.bus.index[0], net.bus.index[1], r0=0., x0=0.)
+    calc_sc(net, fault="1ph", case="max", inverse_y=False, sequence_results=True)
+    note = net.res_bus_sc.note.iat[0]
+    assert note.startswith(ZERO_DATA_NOTE + "line 1 (r0_ohm_per_km, x0_ohm_per_km: zero); line 2")
+    assert note.endswith("line 10 (r0_ohm_per_km, x0_ohm_per_km: zero) and 1 more")
+
+
+@pytest.mark.parametrize("case", ["ieee9", "ieee14"])
+@pytest.mark.parametrize("fault", ["1ph", "2ph-e"])
+def test_powerfactorys_ieee_networks_as_shipped_give_no_fault_to_earth_and_no_error(case, fault):
+    """
+    PowerFactory's IEEE 9 and IEEE 14 give every line r0 = x0 = 0; their transformers carry a
+    zero sequence (IEEE 14's YNyn a zero one, which takes vk_percent), their machines are not
+    earthed.
+    """
+    net = load_network(case, "max")
+    for column in ("r0_ohm_per_km", "x0_ohm_per_km", "c0_nf_per_km"):
+        net.line[column] = 0.
+    net.trafo["vector_group"] = "YNd" if case == "ieee9" else "YNyn"
+    net.trafo["vk0_percent"] = net.trafo.vk_percent if case == "ieee9" else 0.
+    for column, value in (("vkr0_percent", 0.), ("mag0_percent", 100.), ("mag0_rx", 0.), ("si0_hv_partial", 0.5)):
+        net.trafo[column] = value
+    calc_sc(net, fault=fault, case="max", sequence_results=True)
+    res = net.res_bus_sc
+    assert res.ikss_ka.isna().all()
+    named = ["line %d (r0_ohm_per_km, x0_ohm_per_km: zero)" % k for k in net.line.index[:10]]
+    more = len(net.line) - 10
+    assert (res.note == ZERO_DATA_NOTE + "; ".join(named) + (" and %d more" % more if more > 0 else "")).all()

@@ -18,6 +18,10 @@ ratio between magnetizing and short circuit impedance (zero sequence) as a perce
 mag0_rx***;float;;zero sequence magnetizing r/x  ratio
 si0_hv_partial***;float;:math:`\geq` 0;zero sequence short circuit impedance  distribution in hv side
 vector_group***;String;'Dyn','Yyn','Yzn','YNyn'; Vector Groups ( required for zero sequence model of transformer )
+rn_hv_ohm***;float;:math:`\geq` 0;neutral earthing resistance of the high voltage winding in ohm; where a winding's neutral impedance is given, it replaces rn_ohm and xn_ohm
+xn_hv_ohm***;float;;neutral earthing reactance of the high voltage winding in ohm
+rn_lv_ohm***;float;:math:`\geq` 0;neutral earthing resistance of the low voltage winding in ohm
+xn_lv_ohm***;float;;neutral earthing reactance of the low voltage winding in ohm
 shift_degree*;float;;transformer phase shift angle
 tap_side;string;"""hv"", ""lv""";defines if tap changer is at the high- or low voltage side
 tap_neutral;integer;;rated tap position

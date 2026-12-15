@@ -56,6 +56,11 @@ def create_gen(
     power_station_trafo: int | float = nan,
     in_service: bool = True,
     slack_weight: float = 0.0,
+    earthed: bool | float = nan,
+    r0_ohm: float = nan,
+    x0_ohm: float = nan,
+    rn_ohm: float = nan,
+    xn_ohm: float = nan,
     **kwargs,
 ) -> Int:
     """
@@ -94,6 +99,12 @@ def create_gen(
         cos_phi: Rated cosine phi of the generator for shortcircuit calculation
         pg_percent: Rated pg (voltage control range) of the generator for shortcircuit calculation
         power_station_trafo: Index of the power station transformer for shortcircuit calculation
+        earthed: Whether the star point is earthed, for the zero sequence of the shortcircuit calculation; a
+            generator not earthed has no zero-sequence path to earth
+        r0_ohm: Zero-sequence resistance of an earthed generator in ohm, corrected by K_G
+        x0_ohm: Zero-sequence reactance of an earthed generator in ohm, corrected by K_G
+        rn_ohm: Resistance between the star point and earth in ohm (3 R_N in the zero sequence), 0 if not given
+        xn_ohm: Reactance between the star point and earth in ohm (3 X_N in the zero sequence), 0 if not given
         in_service: True for in_service or False for out of service
         max_p_mw: Maximum active power injection
         
@@ -169,6 +180,11 @@ def create_gen(
     _set_value_if_not_nan(net, index, rdss_ohm, "rdss_ohm", "gen")
     _set_value_if_not_nan(net, index, pg_percent, "pg_percent", "gen")
     _set_value_if_not_nan(net, index, power_station_trafo, "power_station_trafo", "gen", dtype="Int64")
+    _set_value_if_not_nan(net, index, earthed, "earthed", "gen", dtype=bool_, default_val=False)
+    _set_value_if_not_nan(net, index, r0_ohm, "r0_ohm", "gen")
+    _set_value_if_not_nan(net, index, x0_ohm, "x0_ohm", "gen")
+    _set_value_if_not_nan(net, index, rn_ohm, "rn_ohm", "gen")
+    _set_value_if_not_nan(net, index, xn_ohm, "xn_ohm", "gen")
 
     return index
 

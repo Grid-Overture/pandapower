@@ -19,6 +19,11 @@ rdss_ohm***;float;:math:`>` 0;subtransient generator resistence in ohm
 cos_phi***;float;:math:`\leq` 1;rated generator cosine phi
 in_service*;boolean;True / False;specifies if the generator is in service
 power_station_trafo***;integer;:math:`\geq` 0;index of the power station trafo (short-circuit relevant)
+earthed***;boolean;True / False;whether the star point is earthed (zero sequence of the short circuit); not earthed where not given
+r0_ohm***;float;:math:`\geq` 0;zero sequence resistance of an earthed generator in ohm, corrected by K_G
+x0_ohm***;float;;zero sequence reactance of an earthed generator in ohm, corrected by K_G
+rn_ohm***;float;:math:`\geq` 0;resistance between the star point of an earthed generator and earth in ohm, entered as 3 R_N; 0 where not given
+xn_ohm***;float;;reactance between the star point of an earthed generator and earth in ohm, entered as 3 X_N; 0 where not given
 id_q_capability_characteristic;integer;:math:`\geq` 0;references the index of the characteristic from the q_capability_characteristic
 curve_style;string;either "straightLineYValues" or "constantYValue";the style of the generator reactive power capability curve
 reactive_capability_curve;boolean;True / False;True if generator has dependency on q characteristic
