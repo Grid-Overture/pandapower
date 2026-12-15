@@ -300,6 +300,9 @@ def _get_switch_results(net, ppc):
         if net._options["ith"]:
             net.res_switch_sc.loc[bb_switches, "ith_ka"] = minmax(ppc["branch"][f:t, [ITH_F, ITH_T]].real, axis=1)
     _copy_switch_results_from_branches(net, suffix="_sc", current_parameter="ikss_ka")
+    if "ikss_ka" not in net.res_switch_sc.columns:
+        # every switch is closed and none has a branch of its own: a fused switch's current is not separable
+        net.res_switch_sc["ikss_ka"] = np.nan
     if "in_ka" in net.switch.columns:
         net.res_switch_sc["loading_percent"] = net.res_switch_sc["ikss_ka"].values / net.switch["in_ka"].values * 100
 
