@@ -492,12 +492,15 @@ def test_a_znyn_transformers_missing_data_are_named_from_its_star_side(fault, ho
     assert_not_computed(net, bus, fault, "trafo 0 (%s: missing)" % ", ".join(TWO_ENDS["trafo"][1]))
 
 
-@pytest.mark.parametrize("element", ["line", "trafo"])
+@pytest.mark.parametrize("element, how", [("line", OWN_SWITCH), ("trafo", OWN_SWITCH), ("trafo", BUS_OUT),
+                                          ("impedance", BUS_OUT)])
 @pytest.mark.parametrize("fault", ["1ph", "2ph-e"])
-def test_an_element_behind_its_own_open_switch_at_its_to_or_lv_end_changes_nothing(fault, element):
-    expected, _ = fed_from_one_end(element, 1, OWN_SWITCH)
+def test_an_element_fed_from_its_to_or_lv_end_that_carries_nothing_is_computed_whatever_its_data(
+        fault, element, how):
+    # behind its own open switch, or a trafo or impedance whose other bus is out of service
+    expected, _ = fed_from_one_end(element, 1, how)
     calc_sc(expected, fault=fault, case="max", inverse_y=False, sequence_results=True)
-    net, bus = fed_from_one_end(element, 1, OWN_SWITCH)
+    net, bus = fed_from_one_end(element, 1, how)
     without_zero_sequence(net, element, absent=False)
     calc_sc(net, fault=fault, case="max", inverse_y=False, sequence_results=True)
     pd.testing.assert_frame_equal(net.res_bus_sc, expected.res_bus_sc)
