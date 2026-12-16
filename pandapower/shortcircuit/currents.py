@@ -450,7 +450,7 @@ def _calc_branch_currents(net, ppci, bus_idx):
     # add current source branch current if there is one
     current_sources = any(~np.isnan(ppci["bus"][:, IKCV])) and np.any(ppci["bus"][:, IKCV] != 0)
     if current_sources:
-        current = np.tile(-ppci["bus"][:, IKCV], (n_sc_bus, 1))
+        current = np.where(_in_island(ppci, bus_idx), -ppci["bus"][:, IKCV], 0.)
         for ix, b in enumerate(bus_idx):
             current[ix, b] += ppci["bus"][b, IKSS2]
 
@@ -462,7 +462,7 @@ def _calc_branch_currents(net, ppci, bus_idx):
             ybus_fact = ppci["internal"]["ybus_fact"]
             V = np.zeros((n_bus, n_sc_bus), dtype=np.complex128)
             for ix, b in enumerate(bus_idx):
-                V[:, ix] = ybus_fact(current[ix, :] * baseI[b])
+                V[:, ix] = ybus_fact(current[ix, :] * baseI)
 
         fb = np.real(ppci["branch"][:, 0]).astype(np.int64)
         tb = np.real(ppci["branch"][:, 1]).astype(np.int64)
@@ -513,7 +513,7 @@ def _calc_branch_currents(net, ppci, bus_idx):
             ppci["internal"]["branch_ith_t"] = ith_all_t / baseI[tb, None]
         else:
             ppci["branch"][:, ITH_F] = np.nan_to_num(minmax(ith_all_f, axis=1) / baseI[fb])
-            ppci["branch"][:, ITH_T] = np.nan_to_num(minmax(ith_all_t, axis=1) / baseI[fb])
+            ppci["branch"][:, ITH_T] = np.nan_to_num(minmax(ith_all_t, axis=1) / baseI[tb])
 
     # Update bus index for branch results
     if net._options["return_all_currents"]:
@@ -635,7 +635,7 @@ def _calc_branch_currents_complex(net, ppci, bus_idx):
     if current_sources:
         ikcv = ppci["bus"][:, IKCV] * np.exp(np.deg2rad(ppci["bus"][:, PHI_IKCV_DEGREE]) * 1j)
         ikss2 = ppci["bus"][:, IKSS2] * np.exp(1j * np.deg2rad(ppci["bus"][:, PHI_IKSS2_DEGREE]))
-        current = np.tile(ikcv, (n_sc_bus, 1))
+        current = np.where(_in_island(ppci, bus_idx), ikcv, 0.)
         # np.fill_diagonal(current, current.diagonal() - ikss2)
         for ix, b in enumerate(bus_idx):
             # current[ix, b] -= ppci["bus"][b, IKSS2] * np.exp(np.deg2rad(ppci["bus"][b, PHI_IKSS2_DEGREE])*1j)
@@ -770,9 +770,9 @@ def _calc_branch_currents_complex(net, ppci, bus_idx):
             ith_all_f[np.abs(ith_all_f) < 1e-10] = np.nan
             ith_all_t[np.abs(ith_all_t) < 1e-10] = np.nan
             # ppci["branch"][:, ITH_F] = minmax(np.abs(ith_all_f), axis=1) / baseI[fb]
-            # ppci["branch"][:, ITH_T] = minmax(np.abs(ith_all_t), axis=1) / baseI[fb]
+            # ppci["branch"][:, ITH_T] = minmax(np.abs(ith_all_t), axis=1) / baseI[tb]
             ppci["branch"][:, ITH_F] = np.nanmax(np.abs(ith_all_f), axis=1) / baseI[fb]
-            ppci["branch"][:, ITH_T] = np.nanmax(np.abs(ith_all_t), axis=1) / baseI[fb]
+            ppci["branch"][:, ITH_T] = np.nanmax(np.abs(ith_all_t), axis=1) / baseI[tb]
 
     # Update bus index for branch results
     if net._options["return_all_currents"]:
@@ -883,6 +883,27 @@ def _branch_clocks(net, ppci):
     return np.nan_to_num(shift)[branch_is]
 
 
+def _islands(ppci):
+    """The number of the island of every internal bus: the parts of the network its branches in service join."""
+    if "island" not in ppci["internal"]:
+        n = ppci["bus"].shape[0]
+        fb = ppci["branch"][:, F_BUS].real.astype(np.int64)
+        tb = ppci["branch"][:, T_BUS].real.astype(np.int64)
+        _, ppci["internal"]["island"] = connected_components(
+            coo_matrix((np.ones(len(fb)), (fb, tb)), shape=(n, n)), directed=False)
+    return ppci["internal"]["island"]
+
+
+def _in_island(ppci, bus_idx):
+    """
+    Whether each internal bus (column) is in the island of each faulted bus (row). A current source feeds the
+    faults of its own island only: IEC 60909-0:2016, 7.2.1, formula (34), takes its current by Z_ij, the element
+    of the impedance matrix between the faulted bus and the source's, which is 0 where nothing joins them.
+    """
+    island = _islands(ppci)
+    return island[bus_idx][:, None] == island
+
+
 def _clock_angles(net, ppci):
     """
     (theta, island) of every internal bus: the degrees by which its positive sequence leads that of a bus of its
@@ -896,7 +917,7 @@ def _clock_angles(net, ppci):
     fb = ppci["branch"][:, F_BUS].real.astype(np.int64)
     tb = ppci["branch"][:, T_BUS].real.astype(np.int64)
     shift = _branch_clocks(net, ppci)
-    _, island = connected_components(coo_matrix((np.ones(len(fb)), (fb, tb)), shape=(n, n)), directed=False)
+    island = _islands(ppci)
     links = [[] for _ in range(n)]
     for f, t, degrees in zip(fb, tb, shift):
         links[f].append((t, -degrees))

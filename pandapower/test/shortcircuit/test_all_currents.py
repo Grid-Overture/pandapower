@@ -5,14 +5,18 @@
 
 
 import numpy as np
+import pandas as pd
 import pytest
 
 from pandapower.create import create_empty_network, create_bus, create_ext_grid, create_line, create_sgen, \
     create_transformer_from_parameters, create_transformers_from_parameters, create_line_from_parameters, create_buses, \
-    create_lines_from_parameters, create_switch, create_load, create_shunt, create_ward, create_xward
+    create_lines_from_parameters, create_switch, create_load, create_shunt, create_ward, create_xward, \
+    create_transformer3w_from_parameters
 from pandapower.pypower.idx_brch import F_BUS, T_BUS, TAP, BR_R, BR_X
-from pandapower.pypower.idx_bus_sc import IKSS1, PHI_IKSS1_DEGREE
+from pandapower.pypower.idx_brch_sc import IKSS_F, IKSS_T, ITH_F, ITH_T
+from pandapower.pypower.idx_bus_sc import IKSS1, M, PHI_IKSS1_DEGREE
 from pandapower.run import runpp
+from pandapower.shortcircuit import currents
 from pandapower.shortcircuit.calc_sc import calc_sc
 
 
@@ -927,6 +931,199 @@ def test_xward():
     assert np.allclose(net.res_bus_sc.ikss_ka, ikss_ka, atol=1e-6, rtol=0)
     assert np.allclose(net.res_bus_sc.rk_ohm, rk_ohm, atol=1e-6, rtol=0)
     assert np.allclose(net.res_bus_sc.xk_ohm, xk_ohm, atol=1e-6, rtol=0)
+
+
+A, B, P, X, Y = range(5)
+# the current of a source of two_parts, 100 MVA at 110 kV with k = 1.2
+I_SOURCE_KA = 1.2 * 100. / (np.sqrt(3) * 110.)
+
+
+def two_parts(sources=(P,), between=None):
+    """110 kV: an external grid at A with lines A-B and B-P, another at X with a line X-Y, and current sources."""
+    net = create_empty_network(sn_mva=100)
+    create_buses(net, 5, 110.)
+    for bus in (A, X):
+        create_ext_grid(net, bus, s_sc_max_mva=np.sqrt(3) * 110. * 10., rx_max=0.1, x0x_max=1., r0x0_max=0.1)
+
+    def line(from_bus, to_bus, **kwargs):
+        return create_line_from_parameters(net, from_bus, to_bus, 1., r_ohm_per_km=2., x_ohm_per_km=8.,
+                                           c_nf_per_km=0., max_i_ka=1., r0_ohm_per_km=6., x0_ohm_per_km=24.,
+                                           c0_nf_per_km=0., **kwargs)
+
+    line(A, B), line(B, P), line(X, Y)
+    for bus in sources:
+        create_sgen(net, bus, p_mw=0., sn_mva=100., k=1.2, current_source=True)
+    if between in ("closed switch", "open switch"):
+        create_switch(net, P, X, et="b", closed=between == "closed switch")
+    elif between in ("closed switch with impedance", "open switch with impedance"):
+        create_switch(net, P, X, et="b", closed=between.startswith("closed"), z_ohm=1.)
+    elif between == "line":
+        line(P, X)
+    elif between == "line open at one end":
+        create_switch(net, X, line(P, X), et="l", closed=False)
+    elif between == "line out of service":
+        line(P, X, in_service=False)
+    elif between == "trafo out of service":
+        create_transformer_from_parameters(net, P, X, 100., 110., 110., 0.5, 10., 0., 0., vector_group="Dyn",
+                                           vk0_percent=10., vkr0_percent=0.5, mag0_percent=100., mag0_rx=0.,
+                                           si0_hv_partial=0.9, in_service=False)
+    return net
+
+
+def branch_currents(net, bus, fault="3ph", **kwargs):
+    calc_sc(net, bus=bus, fault=fault, case="max", ip=True, ith=True, branch_results=True, **kwargs)
+    return net
+
+
+def assert_branches_equal(net, expected):
+    for table in ("res_line_sc", "res_trafo_sc", "res_switch_sc"):
+        pd.testing.assert_frame_equal(net[table], expected[table], rtol=1e-9, atol=1e-9)
+
+
+@pytest.mark.parametrize("return_all_currents", (True, False))
+@pytest.mark.parametrize("inverse_y", (True, False), ids=("Inverse Y", "LU factorization"))
+@pytest.mark.parametrize("between", (None, "open switch", "open switch with impedance", "line open at one end",
+                                     "line out of service", "trafo out of service"))
+@pytest.mark.parametrize("fault", ("3ph", "2ph", "1ph"))
+def test_a_current_source_gives_no_current_in_branches_not_joined_to_the_fault(fault, between, inverse_y,
+                                                                               return_all_currents):
+    kwargs = {"fault": fault, "inverse_y": inverse_y, "return_all_currents": return_all_currents}
+    net = branch_currents(two_parts(between=between), [Y], **kwargs)
+    lines = net.res_line_sc
+    assert (lines[["ikss_ka", "ikss_from_ka", "ikss_to_ka", "ip_ka"]].values[:2] == 0.).all()
+    if fault == "3ph":
+        assert (lines.ith_ka.values[:2] == 0.).all()
+        assert np.allclose(lines[["vm_from_pu", "vm_to_pu"]].values[:2], 1.1, rtol=1e-9, atol=0)
+        z_grid = 1.1 * 110. / (np.sqrt(3) * 10.) * (0.1 + 1j) / abs(0.1 + 1j)
+        ikss_ka = 1.1 * 110. / (np.sqrt(3) * abs(z_grid + 2. + 8.j))
+        assert np.isclose(lines.ikss_ka.values[2], ikss_ka, rtol=1e-9, atol=0)
+        assert np.isclose(net.res_bus_sc.ikss_ka.at[Y], ikss_ka, rtol=1e-9, atol=0)
+    assert_branches_equal(net, branch_currents(two_parts(sources=(), between=between), [Y], **kwargs))
+
+
+@pytest.mark.parametrize("inverse_y", (True, False), ids=("Inverse Y", "LU factorization"))
+@pytest.mark.parametrize("between", (None, "open switch", "line open at one end"))
+@pytest.mark.parametrize("fault", ("3ph", "2ph", "1ph"))
+def test_each_fault_sees_the_current_sources_of_its_own_part(fault, between, inverse_y):
+    kwargs = {"fault": fault, "inverse_y": inverse_y}
+    every = branch_currents(two_parts((P, X), between), [A, Y], return_all_currents=True, **kwargs)
+    for bus, own in ((A, P), (Y, X)):
+        for return_all_currents in (True, False):
+            net, expected = (branch_currents(two_parts(sources, between), [bus], **kwargs,
+                                             return_all_currents=return_all_currents) for sources in ((P, X), (own,)))
+            assert_branches_equal(net, expected)
+            if return_all_currents:
+                pd.testing.assert_frame_equal(every.res_line_sc.xs(bus, level="bus"),
+                                              expected.res_line_sc.xs(bus, level="bus"), rtol=1e-9, atol=1e-9)
+    # the fault at A takes the whole current of its own source through A-B and B-P
+    assert np.allclose(every.res_line_sc.ikss_ka.loc[[(0, A), (1, A)]], I_SOURCE_KA, rtol=1e-9, atol=0)
+
+
+@pytest.mark.parametrize("fault", ("3ph", "2ph", "1ph"))
+def test_the_largest_branch_current_takes_no_source_of_another_part(fault):
+    # over faults of one part only, and over every fault
+    for buses in ([X, Y], [A, B, P, X, Y]):
+        net = branch_currents(two_parts(), buses, fault)
+        every = branch_currents(two_parts(), buses, fault, return_all_currents=True)
+        largest = every.res_line_sc.groupby(level="line").max()
+        for column in ("ikss_ka", "ip_ka") + (("ith_ka", "vm_from_pu", "vm_to_pu") if fault == "3ph" else ()):
+            assert np.allclose(net.res_line_sc[column], largest[column], rtol=1e-9, atol=0)
+        assert (net.res_line_sc.ikss_ka.values[:2] == 0.).all() == (A not in buses)
+        if fault == "3ph":
+            # no fault of its own part lifts a voltage above the equivalent voltage source's
+            assert net.res_line_sc[["vm_from_pu", "vm_to_pu"]].values.max() <= 1.1 * (1 + 1e-9)
+
+
+@pytest.mark.parametrize("inverse_y", (True, False), ids=("Inverse Y", "LU factorization"))
+@pytest.mark.parametrize("between", ("line", "closed switch", "closed switch with impedance"))
+@pytest.mark.parametrize("fault", ("3ph", "2ph", "1ph"))
+def test_a_current_source_reaches_the_fault_through_what_joins_them(fault, between, inverse_y):
+    net = two_parts((Y,), between)
+    net.ext_grid.loc[1, "in_service"] = False
+    branch_currents(net, [A], fault, inverse_y=inverse_y)
+    assert np.allclose(net.res_line_sc.ikss_ka, I_SOURCE_KA, rtol=1e-9, atol=0)
+    if between == "closed switch with impedance":
+        assert np.allclose(net.res_switch_sc.ikss_ka, I_SOURCE_KA, rtol=1e-9, atol=0)
+
+
+@pytest.mark.parametrize("return_all_currents", (True, False))
+@pytest.mark.parametrize("sources, searches", (((), 0), ((P, Y), 1)))
+def test_the_parts_are_searched_once_and_only_with_current_sources(sources, searches, return_all_currents,
+                                                                   monkeypatch):
+    found = []
+    search = currents.connected_components
+    monkeypatch.setattr(currents, "connected_components", lambda *a, **kw: found.append(1) or search(*a, **kw))
+    monkeypatch.setattr(currents, "BRANCH_RESULTS_ENTRIES", 1)  # with return_all_currents, a group per fault
+    branch_currents(two_parts(sources), None, return_all_currents=return_all_currents)
+    assert len(found) == searches
+
+
+def five_voltage_levels():
+    """
+    220/110/20/10/0.4 kV, a line at each level (its index the level's), and current sources at the ends of the
+    20, 10 and 0.4 kV lines: grid - line 0 - trafo - line 1 - trafo3w - line 2 (20 kV) - trafo - line 4 (0.4 kV),
+    and from the trafo3w's lv side line 3 (10 kV).
+    """
+    net = create_empty_network(sn_mva=100)
+    levels = (220., 110., 20., 10., 0.4)
+    start, end = (create_buses(net, 5, levels) for _ in range(2))
+    create_ext_grid(net, start[0], s_sc_max_mva=5000., rx_max=0.1, x0x_max=1., r0x0_max=0.1)
+    for level, vn_kv in enumerate(levels):
+        z_ohm = 0.02 * vn_kv ** 2 / 100.
+        create_line_from_parameters(net, start[level], end[level], 1., r_ohm_per_km=z_ohm, x_ohm_per_km=4. * z_ohm,
+                                    c_nf_per_km=0., max_i_ka=1., r0_ohm_per_km=3. * z_ohm,
+                                    x0_ohm_per_km=12. * z_ohm, c0_nf_per_km=0.)
+    for hv, lv, sn_mva in ((0, 1, 100.), (2, 4, 2.)):
+        create_transformer_from_parameters(net, end[hv], start[lv], sn_mva, levels[hv], levels[lv], 0.5, 10., 0., 0.,
+                                           vector_group="Dyn", vk0_percent=10., vkr0_percent=0.5, mag0_percent=100.,
+                                           mag0_rx=0., si0_hv_partial=0.9)
+    create_transformer3w_from_parameters(net, end[1], start[2], start[3], 110., 20., 10., 60., 40., 20., 10., 11., 12.,
+                                         0.5, 0.5, 0.5, 0., 0., vector_group="YNyd", vk0_hv_percent=10.,
+                                         vk0_mv_percent=11., vk0_lv_percent=12., vkr0_hv_percent=0.5,
+                                         vkr0_mv_percent=0.5, vkr0_lv_percent=0.5)
+    for level, sn_mva in ((2, 20.), (3, 10.), (4, 1.)):
+        create_sgen(net, end[level], p_mw=0., sn_mva=sn_mva, k=1.2, current_source=True)
+    return net
+
+
+@pytest.mark.parametrize("return_all_currents", (True, False))
+@pytest.mark.parametrize("fault", ("3ph", "2ph", "1ph"))
+def test_branch_currents_do_not_depend_on_inverse_y_at_any_voltage_level(fault, return_all_currents):
+    buses = five_voltage_levels().bus.index
+    for bus in [buses] if return_all_currents else [buses] + [[bus] for bus in buses]:
+        inverse, factorized = (branch_currents(five_voltage_levels(), bus, fault, inverse_y=inverse_y,
+                                               return_all_currents=return_all_currents) for inverse_y in (True, False))
+        for table in ("res_bus_sc", "res_line_sc", "res_trafo_sc", "res_trafo3w_sc"):
+            assert len(inverse[table])
+            pd.testing.assert_frame_equal(inverse[table], factorized[table], rtol=1e-9, atol=1e-9)
+
+
+@pytest.mark.parametrize("inverse_y", (True, False), ids=("Inverse Y", "LU factorization"))
+@pytest.mark.parametrize("fault", ("3ph", "2ph", "1ph"))
+def test_a_current_sources_current_at_every_voltage_level(fault, inverse_y):
+    net = five_voltage_levels()
+    net.sgen["current_angle_degree"] = -80.  # the sources in phase: their currents add up
+    branch_currents(net, [0], fault, inverse_y=inverse_y)
+    # the grid's bus faulted: every source's 1.2 sn_mva flows up to it, and nothing else
+    through_mva = 1.2 * np.array([31., 31., 21., 10., 1.])
+    ikss_ka = through_mva / (np.sqrt(3) * np.array([220., 110., 20., 10., 0.4]))
+    assert np.allclose(net.res_line_sc.ikss_ka, ikss_ka, rtol=1e-9, atol=0)
+    assert np.allclose(net.res_line_sc.ip_ka, np.sqrt(2) * ikss_ka, rtol=1e-9, atol=0)
+    trafo_ka = np.array([[31. / 220., 31. / 110.], [1. / 20., 1. / 0.4]]) * 1.2 / np.sqrt(3)
+    assert np.allclose(net.res_trafo_sc[["ikss_hv_ka", "ikss_lv_ka"]], trafo_ka, rtol=1e-9, atol=0)
+    trafo3w_ka = np.array([31. / 110., 21. / 20., 10. / 10.]) * 1.2 / np.sqrt(3)
+    assert np.allclose(net.res_trafo3w_sc[["ikss_hv_ka", "ikss_mv_ka", "ikss_lv_ka"]], trafo3w_ka, rtol=1e-9, atol=0)
+
+
+@pytest.mark.parametrize("fault", ("3ph", "2ph"))
+def test_the_thermal_current_of_each_branch_end_is_on_its_own_base(fault):
+    # no result table gives a transformer's: it is read in the ppc
+    net = branch_currents(five_voltage_levels(), [9], fault)
+    branch = net._ppc["branch"].real
+    ratio = np.sqrt(net._ppc["bus"][net._pd2ppc_lookups["bus"][9], M] + 1)
+    for ith, ikss in ((ITH_F, IKSS_F), (ITH_T, IKSS_T)):
+        assert (branch[:, ikss] > 0).any()
+        assert np.allclose(branch[:, ith], ratio * branch[:, ikss], rtol=1e-9, atol=1e-12)
 
 
 if __name__ == '__main__':
