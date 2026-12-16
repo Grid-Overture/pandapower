@@ -166,5 +166,27 @@ def test_m_follows_its_formula_up_to_kappa_2(tk_s, f_hz):
     assert np.allclose(m[2:], expected, rtol=1e-8, atol=1e-12)
 
 
+@pytest.mark.parametrize("cos_phi", ([np.nan], [np.nan, 0.8], [0.8, np.nan]))
+def test_method_b_marks_a_generator_without_k_g(cos_phi):
+    """
+    A generator without cos_phi has no K_G and is not corrected. Its bus is a generator's all the same: method B takes
+    R_Gf (8.1.1) and not R_G there, as with the data that make K_G 1, whatever the order of the generators.
+    """
+    def ring(cos_phi):
+        net = create_empty_network()
+        buses = [create_bus(net, 10.) for _ in range(3)]
+        create_ext_grid(net, buses[0], s_sc_max_mva=200., rx_max=0.6)
+        for f, t in ((0, 1), (1, 2), (0, 2)):
+            create_line_from_parameters(net, f, t, 1., r_ohm_per_km=0.3, x_ohm_per_km=0.3, c_nf_per_km=0., max_i_ka=1.)
+        for value in cos_phi:
+            # cos_phi 1 and vn_kv = c_max Un make K_G 1
+            create_gen(net, buses[2], p_mw=0., vn_kv=11., sn_mva=20., xdss_pu=0.2, rdss_ohm=0.8, cos_phi=value)
+        net.gen["cos_phi"] = cos_phi
+        calc_sc(net, ip=True, kappa_method="B")
+        return net.res_bus_sc.ip_ka.values
+
+    assert np.allclose(ring(cos_phi), ring(np.nan_to_num(cos_phi, nan=1.)), rtol=1e-9, atol=0)
+
+
 if __name__ == '__main__':
     pytest.main([__file__, "-xs"])
