@@ -1,0 +1,14 @@
+{
+  "extraKnownMarketplaces": {
+    "herdr-agent-pool": {
+      "source": {
+        "source": "github",
+        "repo": "Grid-Overture/herdr-agent-pool",
+        "ref": "v0.6.1"
+      }
+    }
+  },
+  "enabledPlugins": {
+    "herdr-agent-pool@herdr-agent-pool": true
+  }
+}
