@@ -44,6 +44,8 @@ BRANCH_RESULTS_ENTRIES = 1e7
 # to (t) end, kA, and the voltage there, per unit, of each sequence
 BRANCH_SEQUENCE_KEYS = tuple("%s%s_%s" % (quantity, sequence, side) for quantity in ("i", "v")
                              for side in ("f", "t") for sequence in "012")
+# two faults give a branch end the same current (relative) or voltage (per unit) within this: their rounding
+SAME_FAULT = 1e-9
 
 
 def _phase_currents(i0, i1, i2):
@@ -659,6 +661,8 @@ def _calc_branch_currents_complex(net, ppci, bus_idx):
         ikss2_all_t[np.abs(ikss2_all_t) < 1e-10] = 0.
 
         V_ikss += V  # superposition
+        if not net._options["use_pre_fault_voltage"]:
+            ppci["internal"]["V_ikcv"] = V  # for _calc_branch_sequences
 
         # ikss_all_f = Yf.dot(V_ikss)
         # ikss_all_t = Yt.dot(V_ikss)
@@ -983,7 +987,9 @@ def _calc_branch_sequences(net, ppci, ppci_0, bus_idx, store):
     The currents into the faults are those of the equivalent voltage source (IKSS_SEQ0 to IKSS_SEQ2, as at the
     faulted bus). The change of each sequence network, dV = -Z I, gives each branch's current, Yf dV and Yt dV,
     and each bus's voltage: c + dV(1) in the positive sequence, with the c of the faulted bus at every bus (the
-    pre-fault voltage of the equivalent voltage source), dV(2) and dV(0). Where a fault to earth is solved as
+    pre-fault voltage of the equivalent voltage source), dV(2) and dV(0). In "3ph", dV(1) also holds the voltages
+    of the current sources (V_ikcv), those _calc_branch_currents_complex adds to pandapower's own columns; with
+    use_pre_fault_voltage it does not. Where a fault to earth is solved as
     "2ph" (no zero-sequence path to earth), V(0) = V(2) at the fault, spread as Z(0)'s column. The positive
     sequence is then turned by the transformers' clocks between the faulted bus and the branch end, the
     negative one against them, the zero one not (_clock_angles). A fault not computed, and the branch ends
@@ -991,9 +997,9 @@ def _calc_branch_sequences(net, ppci, ppci_0, bus_idx, store):
 
     Kept in store["branch_sequences"]: with return_all_currents, the arrays of every fault, appended per group
     with its faulted buses ("bus"); otherwise, per branch end, those of the fault whose largest phase current
-    there is the largest ("max") or the smallest ("min"). For "2ph-e", pandapower's magnitudes (IKSS_F,
-    IKSS_T, or branch_ikss_f and branch_ikss_t) are the largest phase current at each end, without the clocks,
-    as pandapower's columns of every fault.
+    there is the largest ("max") or the smallest ("min") (_keep_one_fault). For "2ph-e", pandapower's magnitudes
+    (IKSS_F, IKSS_T, or branch_ikss_f and branch_ikss_t) are the largest phase current at each end, without the
+    clocks, as pandapower's columns of every fault.
     """
     if not len(bus_idx):
         return
@@ -1012,6 +1018,8 @@ def _calc_branch_sequences(net, ppci, ppci_0, bus_idx, store):
     with np.errstate(divide="ignore", invalid="ignore"):
         z1 = _z_columns(net, ppci, bus_idx)
         dv1, dv2 = -z1 * i1, -z1 * i2
+        if "V_ikcv" in ppci["internal"]:
+            dv1 += ppci["internal"].pop("V_ikcv")
         if ppci_0 is None:
             dv0 = np.zeros_like(dv1)
         elif ppci_0["internal"].get("zero_solved", True):
@@ -1058,24 +1066,48 @@ def _calc_branch_sequences(net, ppci, ppci_0, bus_idx, store):
             kept.setdefault(key, []).append(found[key])
         return
 
-    smallest = net._options["case"] == "min"
     kept = store.setdefault("branch_sequences", {"rows": rows})
-    every = np.arange(len(rows))
     for side in ("f", "t"):
-        largest = _largest_phase(found, side)
-        valid = ~np.isnan(largest).all(axis=1)
-        pick = np.zeros(len(rows), dtype=np.int64)
-        if valid.any():
-            pick[valid] = (np.nanargmin if smallest else np.nanargmax)(largest[valid], axis=1)
-        best = np.where(valid, largest[every, pick], np.nan)
-        previous = kept.setdefault("largest_" + side, np.full(len(rows), np.nan))
-        with np.errstate(invalid="ignore"):
-            take = valid & (np.isnan(previous) | ((best < previous) if smallest else (best > previous)))
-        previous[take] = best[take]
-        for key in BRANCH_SEQUENCE_KEYS:
-            if key.endswith("_" + side):
-                kept.setdefault(key, np.full(len(rows), np.nan, dtype=np.complex128))[take] = \
-                    found[key][every, pick][take]
+        _keep_one_fault(kept, found, side, bus_idx, net._options["case"])
+
+
+def _keep_one_fault(kept, found, side, bus_idx, case):
+    """
+    The sequence results of one fault per branch end, in kept[key]: the fault whose largest phase current there is
+    the largest (case "max") or the smallest ("min"). A branch that carries a current source's current only carries
+    the same in every fault beyond it, at another voltage: among the faults within SAME_FAULT of the largest, the one
+    with the largest positive-sequence voltage there (the smallest in "min"). Where that is the same too, as in two
+    faults on opposite sides of equal branches, whose currents there have opposite directions, nothing physical
+    chooses: it is the first in the order of the ppci's buses. kept["tied_" + side] holds the faults within SAME_FAULT
+    of the largest so far, so that the fault kept depends neither on the groups the faults are solved in nor on their
+    order.
+    """
+    sign = -1. if case == "min" else 1.
+    n = len(kept["rows"])
+    keys = [key for key in BRANCH_SEQUENCE_KEYS if key.endswith("_" + side)]
+
+    def best(values, row):
+        out = np.full(n, -np.inf)
+        np.maximum.at(out, row, values)
+        return out[row]
+
+    current = sign * _largest_phase(found, side)
+    with np.errstate(invalid="ignore"):
+        row, fault = np.nonzero(current >= np.fmax.reduce(current, axis=1, initial=-np.inf)[:, None] -
+                                SAME_FAULT * np.abs(current))
+    tied = {"row": row, "bus": bus_idx[fault], "current": current[row, fault],
+            "voltage": sign * np.abs(found["v1_" + side][row, fault]), **{key: found[key][row, fault] for key in keys}}
+    if "tied_" + side in kept:
+        tied = {name: np.concatenate((values, tied[name])) for name, values in kept["tied_" + side].items()}
+    still = tied["current"] >= best(tied["current"], tied["row"]) - SAME_FAULT * np.abs(tied["current"])
+    tied = kept["tied_" + side] = {name: values[still] for name, values in tied.items()}
+
+    same = np.flatnonzero(tied["voltage"] >= best(tied["voltage"], tied["row"]) - SAME_FAULT)
+    same = same[np.lexsort((tied["bus"][same], tied["row"][same]))]
+    rows, first = np.unique(tied["row"][same], return_index=True)
+    for key in keys:
+        kept[key] = np.full(n, np.nan, dtype=np.complex128)
+        kept[key][rows] = tied[key][same[first]]
 
 
 def _largest_phase(found, side):

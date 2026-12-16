@@ -35,6 +35,7 @@ Change Log
 - [FIXED] short circuit: with ``branch_results=True`` and ``inverse_y=False``, the branch currents of ``fault="2ph"`` and ``"1ph"`` take each current source to per unit with the base current of its own bus, not of the faulted one, which scaled it by the ratio of their voltages; they are now those of ``inverse_y=True`` at every voltage level
 - [ADDED] short circuit: with ``sequence_results=True``, ``res_bus_sc.earth_path`` tells for a fault to earth whether equipment earths the part of the zero-sequence network the bus is in, the lines' capacitance alone (``c0_nf_per_km``), or nothing, by what is connected and not by the sign of X(0)
 - [FIXED] short circuit: with ``branch_results=True`` and ``inverse_y=True``, the branch currents of ``fault="2ph"`` and ``"1ph"`` take the current sources through the impedance matrix, not its transpose; they change only where the matrix is not symmetric, as with an ``impedance`` of unequal directions, and are now those of ``inverse_y=False``
+- [FIXED] short circuit: with ``sequence_results=True`` and ``branch_results=True``, the currents and voltages per phase and per sequence of the branch ends hold the current sources (``sgen.current_source``) too in ``fault="3ph"`` with ``case="max"``, the same as pandapower's own branch columns, also with transformers off their rated ratio; without ``return_all_currents``, among faults that give an end the same current, the one with the largest positive-sequence voltage there is kept
 
 [3.5.6] - 2026-10-07
 -------------------------------
