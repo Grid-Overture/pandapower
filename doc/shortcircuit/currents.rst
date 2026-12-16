@@ -32,7 +32,9 @@ motor then gives, for the fault at its bus, the current from the bus into it per
 equivalent voltage source as the only active voltage, a source is its admittance at its bus, and its current is the
 bus's voltage change times that admittance. With branch results as
 well, every end of a line, trafo, trafo3w, impedance and switch gives the current into the element and the bus
-voltage, per phase and per sequence, with the pre-fault voltage c at every bus; their angles are turned by the
+voltage, per phase and per sequence, with the pre-fault voltage c at every bus. In a three-phase fault of the maximum
+case they hold the equivalent voltage source and the current source elements, added as phasors; in the other faults,
+in the minimum case and with "use_pre_fault_voltage=True", the equivalent voltage source only. Their angles are turned by the
 transformers' clocks between the faulted bus and the end (the positive sequence by them, the negative one against
 them, the zero one not), while pandapower's own branch columns keep no clocks. The option "branches" names the
 elements whose branch results are wanted, so that a sweep over every bus with "return_all_currents=True" keeps its

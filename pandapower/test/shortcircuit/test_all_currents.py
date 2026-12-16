@@ -11,7 +11,7 @@ import pytest
 from pandapower.create import create_empty_network, create_bus, create_ext_grid, create_line, create_sgen, \
     create_transformer_from_parameters, create_transformers_from_parameters, create_line_from_parameters, create_buses, \
     create_lines_from_parameters, create_switch, create_load, create_shunt, create_ward, create_xward, \
-    create_transformer3w_from_parameters
+    create_transformer3w_from_parameters, create_impedance
 from pandapower.pypower.idx_brch import F_BUS, T_BUS, TAP, BR_R, BR_X
 from pandapower.pypower.idx_brch_sc import IKSS_F, IKSS_T, ITH_F, ITH_T
 from pandapower.pypower.idx_bus_sc import IKSS1, M, PHI_IKSS1_DEGREE
@@ -1124,6 +1124,38 @@ def test_the_thermal_current_of_each_branch_end_is_on_its_own_base(fault):
     for ith, ikss in ((ITH_F, IKSS_F), (ITH_T, IKSS_T)):
         assert (branch[:, ikss] > 0).any()
         assert np.allclose(branch[:, ith], ratio * branch[:, ikss], rtol=1e-9, atol=1e-12)
+
+
+def create_asymmetric_impedance(net, from_bus, to_bus):
+    """An impedance of unequal directions, on 100 MVA: the network's impedance matrix is not symmetric with it."""
+    create_impedance(net, from_bus, to_bus, rft_pu=0.02, xft_pu=0.2, rtf_pu=0.05, xtf_pu=0.35, sn_mva=100.,
+                     rft0_pu=0.06, xft0_pu=0.6, rtf0_pu=0.15, xtf0_pu=1., gf0_pu=0., bf0_pu=0., gt0_pu=0., bt0_pu=0.)
+
+
+@pytest.mark.parametrize("inverse_y", (True, False), ids=("Inverse Y", "LU factorization"))
+@pytest.mark.parametrize("fault", ("3ph", "2ph", "1ph"))
+def test_a_current_source_behind_an_asymmetric_impedance(fault, inverse_y):
+    # the line A-B and an impedance B-P, with the source at P: dV = z_tf I at its to end, dV / z_ft at its from end
+    net = two_parts()
+    net.line.loc[1, "in_service"] = False
+    create_asymmetric_impedance(net, B, P)
+    branch_currents(net, [A], fault, inverse_y=inverse_y)
+    ikss_ka = I_SOURCE_KA * abs(0.05 + 0.35j) / abs(0.02 + 0.2j)
+    assert np.isclose(net.res_line_sc.ikss_ka.at[0], ikss_ka, rtol=1e-9, atol=0)
+
+
+@pytest.mark.parametrize("return_all_currents", (True, False))
+@pytest.mark.parametrize("fault", ("3ph", "2ph", "1ph"))
+def test_branch_currents_do_not_depend_on_inverse_y_with_asymmetric_impedances(fault, return_all_currents):
+    nets = []
+    for inverse_y in (True, False):
+        net = five_voltage_levels()
+        for level in (1, 2, 3):
+            create_asymmetric_impedance(net, net.line.from_bus.at[level], net.line.to_bus.at[level])
+        nets.append(branch_currents(net, None, fault, inverse_y=inverse_y, return_all_currents=return_all_currents))
+    for table in ("res_bus_sc", "res_line_sc", "res_trafo_sc", "res_trafo3w_sc"):
+        assert np.nanmax(nets[0][table].values) > 0
+        pd.testing.assert_frame_equal(nets[0][table], nets[1][table], rtol=1e-9, atol=1e-9)
 
 
 if __name__ == '__main__':

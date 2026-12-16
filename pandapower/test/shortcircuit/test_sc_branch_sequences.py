@@ -6,10 +6,11 @@
 """
 The sequence results at branch ends (sequence_results with branch_results): currents and voltages per phase
 and per sequence with angle, turned by the transformers' clocks; fused switches; islands without a source, with
-and without check_connectivity; the option branches and the faults solved in groups.
+and without check_connectivity; the option branches and the faults solved in groups; the current sources.
 """
 
 import logging
+import sys
 
 import numpy as np
 import pandas as pd
@@ -18,9 +19,11 @@ import pytest
 from pandapower.create import create_bus, create_empty_network, create_ext_grid, create_gen, create_impedance, \
     create_line_from_parameters, create_motor, create_sgen, create_switch, create_transformer3w_from_parameters, \
     create_transformer_from_parameters
+from pandapower.run import runpp
 from pandapower.shortcircuit import currents
 from pandapower.shortcircuit.calc_sc import calc_sc
 from pandapower.test.shortcircuit.reference_cases import load_network
+from pandapower.test.shortcircuit.test_all_currents import five_voltage_levels, two_parts
 from pandapower.test.shortcircuit.test_iec60909_4 import iec_60909_4
 from pandapower.test.shortcircuit.test_sequence_currents import network, phasor
 
@@ -444,3 +447,274 @@ def test_several_faults_give_one_faults_results_per_end(case):
         largest[~(largest > 1e-10)] = np.nan
         faulted = largest.idxmax() if case == "max" else largest.idxmin()
         assert np.allclose(end_sequences(res, "from"), end_sequences(rows.loc[faulted], "from"), rtol=1e-12)
+
+
+# the current sources in the branch ends of a three-phase fault, case "max"
+
+INVERSE_Y = pytest.mark.parametrize("inverse_y", (True, False), ids=("Inverse Y", "LU factorization"))
+ENDS = {"line": ("from", "to"), "trafo": ("hv", "lv"), "trafo3w": ("hv", "mv", "lv"), "impedance": ("from", "to")}
+# the clocks of the trafos and of the trafo3w of sources_at_three_levels, and the positive sequence's lag by level
+TRAFO_CLOCKS, MV_CLOCK, LV_CLOCK = (150., 330.), 30., 210.
+LAG = np.array([0., 150., 150. + 30., 150. + 210., 150. + 30. + 330.])
+
+
+def sources_at_three_levels(clocks=True, loop=False, ratio=1., angle=None):
+    """
+    five_voltage_levels (sources at 20, 10 and 0.4 kV) with its transformers' clocks in series, a second trafo in
+    parallel with the 220/110 kV one, an impedance in parallel with the 110 kV line, and, with loop, a 110/20 kV trafo
+    in parallel with the trafo3w and the 20 kV line; ratio off the trafos' rated one.
+    """
+    net = five_voltage_levels()
+    net.trafo["shift_degree"] = TRAFO_CLOCKS
+    net.trafo3w["shift_mv_degree"], net.trafo3w["shift_lv_degree"] = MV_CLOCK, LV_CLOCK
+    create_transformer_from_parameters(net, 5, 1, 60., 220., 110., 0.5, 12., 0., 0., shift_degree=TRAFO_CLOCKS[0])
+    create_impedance(net, 1, 6, rft_pu=0.02, xft_pu=0.1, sn_mva=100.)
+    if loop:
+        create_transformer_from_parameters(net, 6, 7, 30., 110., 20., 0.5, 12., 0., 0., shift_degree=MV_CLOCK)
+    net.trafo["vn_hv_kv"] *= ratio
+    if not clocks:
+        net.trafo["shift_degree"] = net.trafo3w["shift_mv_degree"] = net.trafo3w["shift_lv_degree"] = 0.
+    if angle is not None:
+        net.sgen["current_angle_degree"] = angle
+    return net
+
+
+SOURCE_NETWORKS = pytest.mark.parametrize("options", (
+    {}, {"loop": True}, {"ratio": 1.04}, {"ratio": 1.04, "loop": True, "angle": -70.}), ids=str)
+
+
+def source_by_a_weak_line(sn_mva=100.):
+    """110 kV: A-B-P with a current source at P, and from A a long line to X and a short one to Y."""
+    net = two_parts(sources=())
+    net.ext_grid.loc[1, "in_service"] = False
+    create_line_from_parameters(net, 0, 3, 1., r_ohm_per_km=64., x_ohm_per_km=640., c_nf_per_km=0., max_i_ka=1.,
+                                r0_ohm_per_km=192., x0_ohm_per_km=1920., c0_nf_per_km=0.)
+    create_sgen(net, 2, p_mw=0., sn_mva=sn_mva, k=1.2, current_source=True)
+    return net
+
+
+def end_voltage(res, name, end):
+    return res["vm%s_%s_pu" % (name, end)] * np.exp(1j * np.deg2rad(res["va%s_%s_degree" % (name, end)]))
+
+
+def every_end(net):
+    """(table, its results, end, its buses per row, the faulted buses per row) of every branch end."""
+    for table, ends in ENDS.items():
+        res = net["res_%s_sc" % table]
+        for end in ends:
+            if len(res):
+                element, fault = (res.index.get_level_values(level) for level in (0, 1))
+                yield table, res, end, net[table][end + "_bus"].loc[element].values, fault.values
+
+
+@INVERSE_Y
+@pytest.mark.parametrize("return_all_currents", (True, False))
+def test_the_branches_of_a_three_phase_fault_hold_the_current_sources(return_all_currents, inverse_y):
+    net = run(source_by_a_weak_line(), "3ph", bus=4, inverse_y=inverse_y, return_all_currents=return_all_currents)
+    res = net.res_line_sc
+    # lines A-B, B-P, X-Y, A-X: the source's current goes to the grid, and a part of it to the fault
+    i_source = 1.2 * 100. / (np.sqrt(3) * 110.)
+    assert np.allclose(res.ikss1_from_ka.values[:2], i_source, rtol=1e-9, atol=0)
+    assert np.allclose(res.ikss1_from_ka.values[2:], 0.112765, rtol=0, atol=1e-6)
+    for end in ("from", "to"):
+        for phase in ("_a", "_b", "_c", "1"):
+            assert np.allclose(res["ikss%s_%s_ka" % (phase, end)], res["ikss_%s_ka" % end], rtol=1e-9, atol=0)
+            assert np.allclose(res["vm%s_%s_pu" % (phase, end)], res["vm_%s_pu" % end], rtol=1e-9, atol=1e-12)
+        assert (res[["ikss0_%s_ka" % end, "ikss2_%s_ka" % end, "vm0_%s_pu" % end, "vm2_%s_pu" % end]] == 0).all().all()
+
+
+@INVERSE_Y
+@SOURCE_NETWORKS
+def test_the_branches_hold_the_current_sources_of_pandapowers_columns(options, inverse_y):
+    """
+    Every bus faulted: at every end, the current of pandapower's columns (a line's with its angle); at the ends
+    of the trafos, also off their ratio, the currents and voltages of the internal case. The clocks turn the
+    whole phasor.
+    """
+    flat = run(sources_at_three_levels(clocks=False, **options), "3ph", inverse_y=inverse_y)
+    for table, res, end, _, _ in every_end(flat):
+        if table == "impedance":
+            continue  # pandapower gives it no column of its own
+        assert (res["ikss_%s_ka" % end] > 0).any()
+        assert np.allclose(res["ikss1_%s_ka" % end], res["ikss_%s_ka" % end], rtol=1e-9, atol=1e-9)
+        if table == "line":
+            expected = res["ikss_%s_ka" % end] * np.exp(1j * np.deg2rad(res["ikss_%s_degree" % end]))
+            assert np.allclose(end_phasor(res, "1", end), expected, rtol=1e-9, atol=1e-9)
+            if "ratio" not in options:
+                expected = res["vm_%s_pu" % end] * np.exp(1j * np.deg2rad(res["va_%s_degree" % end]))
+                assert np.allclose(end_voltage(res, "1", end), expected, rtol=1e-9, atol=1e-9)
+
+    internal, lookup = flat["ppci"]["internal"], flat._pd2ppc_lookups
+    v_ikss = internal["V_ikss"] + (0. if internal["valid_V"] else 1.1)  # without the pre-fault voltage off ratio
+    first = lookup["branch"]["trafo"][0]
+    column = {bus: ix for ix, bus in enumerate(internal["br_res_ks_ppci_bus"])}
+    for side, end in (("f", "hv"), ("t", "lv")):
+        for (trafo, fault), res in flat.res_trafo_sc.iterrows():
+            at = first + trafo, column[lookup["bus"][fault]]
+            expected = internal["branch_ikss_" + side][at] * np.exp(1j * np.deg2rad(
+                internal["branch_ikss_angle_" + side][at]))
+            assert np.isclose(end_phasor(res, "1", end), expected, rtol=1e-9, atol=1e-9)
+            expected = v_ikss[lookup["bus"][flat.trafo.at[trafo, end + "_bus"]], at[1]]
+            assert np.isclose(end_voltage(res, "1", end), expected, rtol=1e-9, atol=1e-9)
+
+    net = run(sources_at_three_levels(**options), "3ph", inverse_y=inverse_y)
+    for (_, res, end, bus, fault), (_, expected, _, _, _) in zip(every_end(net), every_end(flat)):
+        turn = np.exp(1j * np.deg2rad(LAG[fault % 5] - LAG[bus % 5]))
+        assert np.allclose(end_phasor(res, "1", end), end_phasor(expected, "1", end) * turn, rtol=1e-9, atol=1e-9)
+        assert np.allclose(end_voltage(res, "1", end), end_voltage(expected, "1", end) * turn, rtol=1e-9, atol=1e-9)
+
+
+@INVERSE_Y
+@SOURCE_NETWORKS
+def test_kirchhoff_at_the_buses_without_source_or_fault(options, inverse_y):
+    net = run(sources_at_three_levels(**options), "3ph", inverse_y=inverse_y)
+    for s in SEQUENCES:
+        total, largest = np.zeros((10, 10), dtype=complex), np.zeros((10, 10))
+        for _, res, end, bus, fault in every_end(net):
+            np.add.at(total, (bus, fault), end_phasor(res, s, end))
+            np.maximum.at(largest, (bus, fault), res["ikss%s_%s_ka" % (s, end)])
+        for bus in set(net.bus.index) - set(net.ext_grid.bus) - set(net.sgen.bus):
+            healthy = np.arange(10) != bus
+            assert np.all(np.abs(total[bus, healthy]) <= 1e-9 * np.maximum(largest[bus, healthy], 1.))
+            assert (largest[bus, healthy] > 0).any() == (s == "1")
+
+
+@INVERSE_Y
+def test_the_sources_with_a_fault_impedance_chosen_branches_and_groups_of_one(inverse_y, monkeypatch):
+    options = {"inverse_y": inverse_y, "r_fault_ohm": 1., "x_fault_ohm": 2.}
+    every = run(sources_at_three_levels(), "3ph", **options)
+    assert np.allclose(every.res_line_sc.ikss1_from_ka, every.res_line_sc.ikss_from_ka, rtol=1e-9, atol=1e-9)
+    monkeypatch.setattr(currents, "BRANCH_RESULTS_ENTRIES", 1)
+    branches = {"line": [4, 1], "trafo": [1], "trafo3w": [0], "impedance": [0]}
+    net = run(sources_at_three_levels(), "3ph", branches=branches, **options)
+    for table, index in branches.items():
+        expected = every["res_%s_sc" % table].loc[index]
+        assert_tables_equal({table: net["res_%s_sc" % table]}, {table: expected}, rtol=1e-9)
+
+
+@INVERSE_Y
+def test_a_switch_holds_the_current_sources(inverse_y):
+    net = source_by_a_weak_line()
+    create_switch(net, 1, 0, et="l")  # at B, the to end of A-B
+    create_switch(net, 2, create_bus(net, 110.), et="b", z_ohm=1.)
+    net.sgen.loc[0, "bus"] = 5
+    run(net, "3ph", bus=4, inverse_y=inverse_y, branches={"switch": [0, 1], "line": [0]})
+    expected = 1.2 * 100. / (np.sqrt(3) * 110.)
+    assert np.allclose(net.res_switch_sc.ikss1_ka, expected, rtol=1e-9, atol=0)
+    at_the_line = net.res_line_sc.loc[[(0, 4)]]
+    assert np.allclose(switch_sequences(net.res_switch_sc.loc[[(0, 4)]]), end_sequences(at_the_line, "to"), atol=1e-12)
+
+
+@INVERSE_Y
+@pytest.mark.parametrize("return_all_currents", (True, False))
+def test_the_branches_hold_the_sources_of_the_faults_part_only(return_all_currents, inverse_y):
+    options = {"inverse_y": inverse_y, "return_all_currents": return_all_currents}
+    for bus, own, outside in ((0, 2, [2]), (4, 3, [0, 1])):
+        net, expected = (run(two_parts(sources), "3ph", bus=bus, **options) for sources in ((2, 3), (own,)))
+        assert_tables_equal(sc_tables(net), sc_tables(expected))
+        sequences = net.res_line_sc.filter(regex=r"(ikss|vm|va)(_[abc]|\d)_").isna()
+        assert sequences.values[outside].all() and not sequences.drop(sequences.index[outside]).values.any()
+
+
+@pytest.mark.parametrize("return_all_currents", (True, False))
+@pytest.mark.parametrize("fault, case", [("3ph", "min")] + [(f, c) for f in FAULTS[1:] for c in ("max", "min")])
+def test_the_other_faults_hold_the_equivalent_voltage_source_only(fault, case, return_all_currents):
+    tables = []
+    for in_service in (True, False):
+        net = source_by_a_weak_line()
+        net.ext_grid[["s_sc_min_mva", "rx_min", "x0x_min", "r0x0_min"]] = [1500., 0.1, 1., 0.1]
+        net.line["endtemp_degree"] = 80.
+        net.sgen["in_service"] = in_service
+        run(net, fault, case=case, return_all_currents=return_all_currents)
+        tables.append(net.res_line_sc.filter(regex=r"(ikss|vm|va)(_[abc]|\d)_"))
+    assert (tables[0].ikss1_from_ka > 0).any()
+    pd.testing.assert_frame_equal(*tables, check_exact=True)
+
+
+def test_the_superposition_method_holds_no_current_source_in_the_sequence_columns():
+    net = source_by_a_weak_line()
+    net.sgen["kappa"] = 1.2
+    net.sgen["p_mw"] = 50.
+    runpp(net)
+    run(net, "3ph", bus=4, use_pre_fault_voltage=True)
+    assert np.isclose(net.res_line_sc.at[(2, 4), "ikss1_to_ka"], net.res_bus_sc.at[4, "ikss1_ka"], rtol=1e-9, atol=0)
+
+
+def assert_one_fault_kept(net, every):
+    """Every end of net gives the fault of every with the largest current and, among equal ones, voltage there."""
+    tied_ends = 0
+    for table, ends in ENDS.items():
+        for element, res in net["res_%s_sc" % table].iterrows() if len(net[table]) else ():
+            rows = every["res_%s_sc" % table].loc[element]
+            for end in ends:
+                current = rows[["ikss_%s_%s_ka" % (p, end) for p in "abc"]].max(axis=1)
+                tied = rows[current >= current.max() * (1 - 1e-9)]
+                expected = tied.loc[tied["vm1_%s_pu" % end].idxmax()]
+                tied_ends += np.ptp(tied["vm1_%s_pu" % end]) > 1e-6
+                for s in SEQUENCES:
+                    assert np.isclose(end_phasor(res, s, end), end_phasor(expected, s, end), rtol=1e-9, atol=1e-9)
+                    assert np.isclose(end_voltage(res, s, end), end_voltage(expected, s, end), rtol=1e-9, atol=1e-9)
+    return tied_ends
+
+
+def power_station_units_and_sources():
+    net = iec_60909_4()
+    for bus in (3, 5, 7, 8):
+        create_sgen(net, bus, p_mw=0., sn_mva=20., k=1.2, current_source=True)
+    return net
+
+
+def kept_in_every_way(make, fault, monkeypatch, **options):
+    """The network solved at every bus without return_all_currents: with both inverse_y, the faults in one group or
+    one by one, and in either order."""
+    module = sys.modules[calc_sc.__module__]
+    groups = module._fault_groups
+    for inverse_y in (True, False):
+        for split in (None, 1, -1):
+            if split is not None:
+                monkeypatch.setattr(module, "_fault_groups", lambda net, ppci, bus_idx: [
+                    b for group in groups(net, ppci, bus_idx) for b in np.split(group, len(group))[::split]])
+            for order in (1, -1):
+                net = make()
+                yield run(net, fault, bus=net.bus.index.values[::order], inverse_y=inverse_y,
+                          return_all_currents=False, **options)
+            monkeypatch.setattr(module, "_fault_groups", groups)
+
+
+@pytest.mark.parametrize("make, tied_ends", (
+    (lambda: source_by_a_weak_line(600.), 2), (lambda: sources_at_three_levels(loop=True), 0),
+    (power_station_units_and_sources, 0)), ids=("weak line", "three levels", "power station units"))
+def test_the_fault_kept_does_not_depend_on_the_solution_the_groups_or_the_order(make, tied_ends, monkeypatch):
+    """A source's current alone is the same in every fault beyond it: the end gives the fault with the largest
+    voltage."""
+    every = run(make(), "3ph")
+    for net in kept_in_every_way(make, "3ph", monkeypatch):
+        assert assert_one_fault_kept(net, every) == tied_ends
+
+
+def test_two_faults_alike_but_for_the_direction_give_the_same_one_in_every_way(monkeypatch):
+    """
+    Two equal trafos from buses 0 and 1 to bus 2, in case "min": the faults at 0 and at 1 give their lv ends the same
+    current and voltage, in opposite directions. Nothing physical chooses: it is always the same fault.
+    """
+    def make():
+        return load_network("tr60909-4-clause-4", "max")
+
+    every = run(make(), "3ph", case="min").res_trafo_sc.loc[0]
+    assert np.isclose(every.ikss1_lv_ka[0], every.ikss1_lv_ka[1], rtol=1e-12)
+    assert np.isclose(every.vm1_lv_pu[0], every.vm1_lv_pu[1], rtol=1e-12)
+    assert np.isclose(abs(every.ikss1_lv_degree[0] - every.ikss1_lv_degree[1]), 180.)
+    for net in kept_in_every_way(make, "3ph", monkeypatch, case="min"):
+        assert np.isclose(net.res_trafo_sc.ikss1_lv_degree[0], every.ikss1_lv_degree[0])
+        assert np.isclose(net.res_trafo_sc.vm1_hv_pu[0], 0., atol=1e-9)  # of its tied faults, the one at its hv bus
+
+
+def test_the_current_sources_can_change_the_fault_kept():
+    """Line B-P: the fault at P without the source, and with a large one a fault that its current crosses."""
+    without = source_by_a_weak_line(600.)
+    without.sgen["in_service"] = False
+    nets = without, source_by_a_weak_line(600.)
+    without, net = (run(n, "3ph", return_all_currents=False).res_line_sc for n in nets)
+    assert without.ikss1_from_ka.at[1] < 3.
+    assert np.isclose(net.ikss1_from_ka.at[1], 1.2 * 600. / (np.sqrt(3) * 110.), rtol=1e-9, atol=0)
+    assert np.allclose(net.ikss1_from_ka, net.ikss_from_ka, rtol=1e-9, atol=0)

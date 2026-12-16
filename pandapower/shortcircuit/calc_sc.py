@@ -118,7 +118,8 @@ def calc_sc(net, bus=None,
             - the current into the fault of each phase and of each sequence of phase a
               (ikss_a_ka, ikss_a_degree ... ikss2_ka, ikss2_degree), with angles referred to the
               equivalent voltage source c Un / sqrt(3) of phase a; the phasors are those of the
-              equivalent voltage source, and the current sources of sgen add to ikss_ka only
+              equivalent voltage source, and the current sources of sgen add to ikss_ka only: where
+              the branches hold them (below), those at the faulted bus do not add up to ikss1_ka
 
             - the current to earth ike_ka
 
@@ -136,25 +137,34 @@ def calc_sc(net, bus=None,
             current from the bus into the source per phase and per sequence (ikss_a_ka, ikss_a_degree ...
             ikss2_ka, ikss2_degree), with the same angles: a source feeding the fault is about 180 degrees
             from its contribution. NaN where the source's bus is not faulted, the fault there is not
-            computed, or the source is out of service or not one of the case (a motor in case "min");
+            computed, or the source is out of service or not one of the case (a motor in case "min").
+            They are those of the equivalent voltage source: the current sources of sgen change them
+            only with a fault impedance, and that part is not held;
 
             and, with branch_results, res_line_sc, res_trafo_sc, res_trafo3w_sc, res_impedance_sc and
             res_switch_sc give at each end (from, to; hv, mv, lv; a switch's from its bus toward its
             element):
 
             - the current into the element of each phase and of each sequence (ikss_a_from_ka,
-              ikss_a_from_degree ... ikss2_from_ka, ikss2_from_degree), of the equivalent voltage source
+              ikss_a_from_degree ... ikss2_from_ka, ikss2_from_degree)
 
             - the voltage of each phase and of each sequence there (vm_a_from_pu, va_a_from_degree ...
               vm2_from_pu, va2_from_degree), per unit of Un / sqrt(3), with the pre-fault voltage c of the
               faulted bus at every bus
+
+            of the equivalent voltage source and, in fault "3ph" with case "max", of the current sources
+            of sgen joined to the faulted bus, added as phasors. The other faults, case "min" and
+            use_pre_fault_voltage hold the equivalent voltage source only (with use_pre_fault_voltage,
+            without the pre-fault load flow either),
 
             with angles referred to c Un / sqrt(3) of phase a at the faulted bus, turned by the
             transformers' clocks (shift_degree, shift_mv_degree, shift_lv_degree) between the faulted bus
             and the end: the positive sequence by them, the negative one against them, the zero one not.
             A fault not computed, and the ends outside its island, are NaN. With several faults and
             without return_all_currents, each end gives the fault whose largest phase current there is
-            the largest (case "max") or the smallest (case "min")
+            the largest (case "max") or the smallest (case "min"); among faults that give the same
+            current, the one with the largest (or the smallest) positive-sequence voltage there, and where
+            that is the same too (opposite directions), always the same one of them
 
         **branches** (dict, None) with branch_results and return_all_currents, the elements whose
         branch results are computed, {table: element indices} of "line", "trafo", "trafo3w",
