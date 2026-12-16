@@ -422,8 +422,9 @@ def source_admittance(source, case):
     """The admittance of create_source's sources in siemens, by hand."""
     c = 1.1 if case == "max" else 1.
     if source == "gen":  # K_G Z_G, IEC 60909-0:2001, eq. (17) and (18)
-        return (1 + 0.2 * 0.6) / 1.1 / (0.08 + 1j * 0.2 * 20. ** 2 / 50.)
-    if source == "motor" and case == "min":
+        k_g = 1.1 / (1 + 0.2 * 0.6) if case == "max" else 1.
+        return 1 / k_g / (0.08 + 1j * 0.2 * 20. ** 2 / 50.)
+    if source != "ext_grid" and case == "min":  # neither motors nor wind units: IEC 60909-0:2016, 7.1.2
         return 0.
     z = {"ext_grid": c * 20. ** 2 / (500. if case == "max" else 300.),
          "motor": 20. ** 2 / (6. * 2. / (0.95 * 0.9)),
@@ -456,7 +457,7 @@ def test_an_asynchronous_sgen_adds_to_the_other_sources_of_its_bus(others, sgens
     calc_sc(net, case=case)
     c = 1.1 if case == "max" else 1.
     y = [sum(source_admittance(source, case) for source in others + sgens), source_admittance("ext_grid", case)]
-    expected = [c * 20. / np.sqrt(3) * abs(own + 1 / (Z_LINE + 1 / other)) for own, other in (y, y[::-1])]
+    expected = [c * 20. / np.sqrt(3) * abs(own + other / (1 + Z_LINE * other)) for own, other in (y, y[::-1])]
     assert np.allclose(net.res_bus_sc.ikss_ka, expected, rtol=1e-9, atol=0)
 
 
@@ -468,7 +469,10 @@ def test_an_asynchronous_sgen_does_not_lower_the_fault_current(fault, sgens, cas
         fed_through_a_line(("ext_grid", "gen", "motor") + sgens)
     for n in (without, net):
         calc_sc(n, fault=fault, case=case)
-    assert (net.res_bus_sc.ikss_ka > without.res_bus_sc.ikss_ka).all()
+    if case == "max":
+        assert (net.res_bus_sc.ikss_ka > without.res_bus_sc.ikss_ka).all()
+    else:
+        pd.testing.assert_frame_equal(net.res_bus_sc, without.res_bus_sc)
 
 
 # an external grid, a bus with motors, and the generator buses of both power station units
@@ -506,6 +510,67 @@ def test_an_asynchronous_sgens_power_is_no_admittance_of_the_superposition_metho
     calc_sc(net, bus=0, use_pre_fault_voltage=True)
     y_mva = source_admittance(sgen, "max") * 20. ** 2 + np.conj(load_mva) / vm_pu ** 2
     assert np.isclose(complex(*net._ppc["bus"][0, [GS, BS]]), y_mva, rtol=1e-9, atol=0)
+
+
+def wind_power_station_unit(generator_type, in_service=True, with_grid=True, **data):
+    """A 110 kV grid, the unit's YNd transformer, and its generator on 20 kV, with the data given only."""
+    net = create_empty_network(sn_mva=10.)
+    hv, lv = create_bus(net, 110.), create_bus(net, 20.)
+    if with_grid:
+        create_ext_grid(net, hv, s_sc_max_mva=2000., s_sc_min_mva=1500., rx_max=0.1, rx_min=0.1, x0x_max=1.2,
+                        x0x_min=1.2, r0x0_max=0.1, r0x0_min=0.1)
+    create_transformer_from_parameters(
+        net, hv, lv, sn_mva=40., vn_hv_kv=110., vn_lv_kv=20., vk_percent=12., vkr_percent=0.5, pfe_kw=0.,
+        i0_percent=0., vector_group="YNd", vk0_percent=11., vkr0_percent=0.5, mag0_percent=100., mag0_rx=0.,
+        si0_hv_partial=0.9)
+    create_sgen(net, lv, p_mw=20., sn_mva=25., generator_type=generator_type, current_source=False,
+                in_service=in_service, **data)
+    return net
+
+
+WIND_DATA = {"async": {"rx": 0.1, "lrc_pu": 5.}, "async_doubly_fed": {"rx": 0.1, "max_ik_ka": 3.88, "kappa": 1.7}}
+
+
+@pytest.mark.parametrize("fault", ["3ph", "2ph", "1ph", "2ph-e"])
+@pytest.mark.parametrize("with_data", [True, False])
+@pytest.mark.parametrize("generator_type", WIND_DATA)
+def test_min_leaves_out_wind_power_station_units(generator_type, with_data, fault):
+    """
+    "Contributions of wind power stations units shall be neglected." (IEC 60909-0:2016, 7.1.2): the minimum is that of
+    the generator out of service, whose transformer keeps its path to earth, and its data are not needed.
+    """
+    peak = fault in ("3ph", "2ph")
+    data = WIND_DATA[generator_type] if with_data else {}
+    net, without = (wind_power_station_unit(generator_type, in_service, **data) for in_service in (True, False))
+    for n in (net, without):
+        calc_sc(n, fault=fault, case="min", ip=peak, ith=peak, branch_results=True, sequence_results=True)
+    assert np.isfinite(net.res_bus_sc.ikss_ka.at[0])
+    for table in ("res_bus_sc", "res_trafo_sc", "res_ext_grid_sc"):
+        pd.testing.assert_frame_equal(net[table], without[table])
+
+
+@pytest.mark.parametrize("bus", [0, 1])
+@pytest.mark.parametrize("generator_type", WIND_DATA)
+def test_min_leaves_out_wind_power_station_units_of_the_superposition_method(generator_type, bus):
+    # neither their impedance nor their power as an admittance
+    net, without = (wind_power_station_unit(generator_type, in_service, **WIND_DATA[generator_type])
+                    for in_service in (True, False))
+    for n in (net, without):
+        runpp(n)
+        calc_sc(n, bus=bus, case="min", use_pre_fault_voltage=True)
+    columns = ["rk_ohm", "xk_ohm"]
+    assert np.isfinite(net.res_bus_sc.loc[bus, columns].values.astype(float)).all()
+    assert np.allclose(net.res_bus_sc.loc[bus, columns].values.astype(float),
+                       without.res_bus_sc.loc[bus, columns].values.astype(float), rtol=1e-9, atol=0)
+
+
+@pytest.mark.parametrize("fault", ["3ph", "2ph", "1ph", "2ph-e"])
+@pytest.mark.parametrize("generator_type", WIND_DATA)
+def test_min_with_wind_power_station_units_alone_is_not_computed(generator_type, fault):
+    net = wind_power_station_unit(generator_type, with_grid=False, **WIND_DATA[generator_type])
+    calc_sc(net, fault=fault, case="min", branch_results=True, sequence_results=True)
+    assert net.res_bus_sc.ikss_ka.isna().all()
+    assert (net.res_bus_sc.note == "no source in service").all()
 
 
 if __name__ == '__main__':

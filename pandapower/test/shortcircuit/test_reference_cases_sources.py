@@ -12,7 +12,7 @@ import pytest
 
 from pandapower.shortcircuit import calc_sc
 from pandapower.test.shortcircuit.reference_cases import CASES, LV_TOL_PERCENT, STUDY_CASES, load_network, \
-    locations, mismatches, read_set, three_phase_turn, with_clocks, with_windings
+    locations, mismatches, network_of_the_set, read_set, three_phase_turn, with_clocks
 
 # the set's fault types and pandapower's
 FAULTS = {"3ph": "3ph", "2ph": "2ph", "2ph-e": "2ph-e", "1ph-e": "1ph"}
@@ -80,8 +80,7 @@ def _check_against_the_set(case, study_case, fault):
     """The set's source rows of a fault."""
     rows = read_set(case)
     rows = rows[(rows.case == study_case) & (rows.fault == fault)]
-    # the three-winding transformers with the windings GO Studio wires them by
-    net = with_windings(load_network(case, study_case), case)
+    net = network_of_the_set(case, study_case)
     expected = _source_rows(net, rows)
     # GO Studio turns no clock in a three-phase fault: its networks as they are
     if fault != "3ph":

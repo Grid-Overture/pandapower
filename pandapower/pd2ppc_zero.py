@@ -43,6 +43,7 @@ from pandapower.pypower.idx_bus_sc import C_MAX, C_MIN
 from pandapower.build_branch import (
     _calc_tap_from_dataframe,
     _transformer_correction_factor,
+    _generator_correction_factor,
     _calc_nominal_ratio_from_dataframe,
     get_trafo_values,
     _trafo_df_from_trafo3w,
@@ -570,10 +571,7 @@ def _add_gen_sc_impedance_zero(net, ppc):
     gen_buses_ppc = bus_lookup[gen.bus.values]
 
     vn_net = net.bus.loc[gen.bus.values, "vn_kv"].values
-    pg_percent = np.nan_to_num(gen.pg_percent.values) if "pg_percent" in gen.columns else 0.
-    sin_phi_gen = np.sqrt(np.clip(1 - gen.cos_phi.values ** 2, 0, None))
-    cmax = ppc["bus"][gen_buses_ppc, C_MAX]
-    kg = vn_net / (gen.vn_kv.values * (1 + pg_percent / 100)) * cmax / (1 + gen.xdss_pu.values * sin_phi_gen)
+    kg = _generator_correction_factor(gen, vn_net, ppc["bus"][gen_buses_ppc, C_MAX], net._options["case"])
     # a generator whose K_G cannot be calculated is not corrected, as in the positive sequence
     kg = np.where(np.isfinite(kg), kg, 1.)
 

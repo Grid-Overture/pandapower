@@ -183,8 +183,8 @@ def test_a_machine_earthed_at_its_star_point_feeds_a_fault_to_earth_as_k_g_corre
     net, b = earthed_machine_network(rn_ohm, xn_ohm)
     calc_sc(net, fault="1ph", case=case, inverse_y=False, sequence_results=True)
     res = net.res_bus_sc.loc[b]
-    # eq. (20): Z(0)GK = K_G (R(0)G + j X(0)G), and 3 Z_N without K_G; K_G with cmax in both cases
-    z0 = k_g() * complex(0.05, 0.6) + 3 * complex(rn_ohm, xn_ohm)
+    # eq. (20): Z(0)GK = K_G (R(0)G + j X(0)G), and 3 Z_N without K_G; K_G is 1 in the minimum
+    z0 = (k_g() if case == "max" else 1.) * complex(0.05, 0.6) + 3 * complex(rn_ohm, xn_ohm)
     assert np.isclose(zero_impedance(res), z0, rtol=1e-12, atol=0)
     c = C_MAX if case == "max" else 1.
     assert np.isclose(res.ikss_ka, single_phase(res, c, 20.), rtol=1e-12, atol=0)

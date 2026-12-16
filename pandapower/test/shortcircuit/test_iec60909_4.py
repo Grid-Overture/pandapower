@@ -349,12 +349,11 @@ def test_iec_60909_4_3ph_min():
     net.ext_grid["rx_min"] = net.ext_grid["rx_max"]
     calc_sc(net, fault="3ph", case="min", ip=True, tk_s=0.1, kappa_method="C")
 
-    ikss_min = [5.0257, 12.0645, 10.2108, 9.3820, 11.6761,
-                27.7655, 18.3930, 10.9024, 44.4310, 67.8216]
-   
-    # ikss_min = [5.0501, 12.2915, 10.3292, 9.4708, 11.8604, 28.3052, 18.6148, 10.9005, 44.5098, 67.9578]
+    # PowerFactory 2026, IEC 60909-0:2016
+    ikss_min = [4.99625819, 11.8893347, 9.98104261, 9.239916185, 11.49166966,
+                27.63692205, 18.33896543, 10.86917439, 45.01543672, 66.25072281]
 
-    assert np.allclose(net.res_bus_sc.ikss_ka.values[:10], np.array(ikss_min), atol=1e-3)
+    assert np.allclose(net.res_bus_sc.ikss_ka.values[:10], np.array(ikss_min), rtol=1e-7, atol=0)
 
 
 def test_iec_60909_4_3ph_ps_trafo_flag():

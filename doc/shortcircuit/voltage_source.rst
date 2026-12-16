@@ -79,7 +79,11 @@ generator which is defined by the parameter :math:`\text{sn\_kva}` in the gen ta
     \varphi = arcos(cos\_phi)
 
 Each generator is corrected with its own :math:`K_G`, also when several generators are connected to the same bus.
-    
+
 where :math:`cos\_phi` is defined in the gen table.
+
+When calculating minimum short-circuit currents, the correction factors are 1 in the positive, the negative and the zero
+sequence: :math:`K_G`, and also :math:`K_S` and :math:`K_{SO}` of the power station units with and without an on-load tap changer
+(IEC 60909-0:2016, 6.6.1, 6.7.1, 6.7.2 and 7.1.2). The parameters :math:`cos\_phi` and :math:`pg\_percent` are not needed there.
 
 
