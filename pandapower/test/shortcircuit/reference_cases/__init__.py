@@ -143,8 +143,11 @@ def with_windings(net, case):
 def with_unit_kg(net, lv_tol_percent=LV_TOL_PERCENT):
     """
     A copy of the network with the data GO Studio gives each generator so that pandapower's K_G is 1:
-    Z_GK = K_G * Z_G written whole (IEC 60909-0:2001 equations 17 and 18), with vn_kv = c_max * Un,
-    cos_phi 1 and pg_percent 0. Generators of a power station unit are left as they are.
+    Z_GK = K_G * Z_G written whole (IEC 60909-0:2016 equations 17 and 18), with vn_kv = c_max * Un,
+    cos_phi 1 and pg_percent 0. Generators of a power station unit are left as they are (no case has one).
+
+    The minimum case uses it to compare with the set: the set holds the minimum GO Studio computed with K_G, and
+    pandapower's has none (IEC 60909-0:2016, 6.6.1), until GO Studio renews the set.
     """
     net = copy.deepcopy(net)
     gen = net.gen[net.gen.power_station_trafo.isnull()] if "power_station_trafo" in net.gen else net.gen
@@ -163,6 +166,15 @@ def with_unit_kg(net, lv_tol_percent=LV_TOL_PERCENT):
     net.gen.loc[gen.index, "cos_phi"] = 1.
     net.gen.loc[gen.index, "pg_percent"] = 0.
     return net
+
+
+def network_of_the_set(case, study_case):
+    """
+    The network that gives the set's values: GO Studio's, its three-winding transformers with their windings
+    (with_windings), and in the minimum case K_G in the generators' data (with_unit_kg).
+    """
+    net = with_windings(load_network(case, study_case), case)
+    return with_unit_kg(net) if study_case == "min" else net
 
 
 def mismatches(expected, found):

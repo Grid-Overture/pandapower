@@ -4,7 +4,7 @@
 # and Energy System Technology (IEE), Kassel. All rights reserved.
 
 """
-The zero-sequence network of the faults to earth, against IEC 60909-0:2001 worked by hand:
+The zero-sequence network of the faults to earth, against IEC 60909-0:2016 worked by hand:
 
 - an unearthed machine has no zero-sequence path to earth, however many share a bus, and a part of
   the network behind a delta winding has none in any bus order;
@@ -74,7 +74,7 @@ def trafo(net, hv, lv, vector_group, vn_lv_kv=20., vk0_percent=11., vkr0_percent
 
 
 def k_t(vk_percent=12., vkr_percent=0.5, c=C_MAX):
-    """IEC 60909-0:2001, eq. (12a): K_T = 0.95 cmax / (1 + 0.6 x_T)."""
+    """IEC 60909-0:2016, eq. (12a): K_T = 0.95 cmax / (1 + 0.6 x_T)."""
     x_t = np.sqrt(vk_percent ** 2 - vkr_percent ** 2) / 100
     return 0.95 * c / (1 + 0.6 * x_t)
 
@@ -86,7 +86,7 @@ def trafo_z0(vn_kv, vk0_percent=11., vkr0_percent=0.5, sn_mva=40., case="max"):
 
 
 def single_phase(res, c, vn_kv):
-    """IEC 60909-0:2001, eq. (52), from the Z(1) and Z(0) the results give."""
+    """IEC 60909-0:2016, eq. (54), from the Z(1) and Z(0) the results give."""
     return SQRT3 * c * vn_kv / abs(2 * complex(res.rk_ohm, res.xk_ohm) + complex(res.rk0_ohm, res.xk0_ohm))
 
 
@@ -99,7 +99,7 @@ def machine(net, bus, **kwargs):
 
 
 def k_g(c=C_MAX, xdss_pu=0.2, cos_phi=0.8):
-    """IEC 60909-0:2001, eq. (18), with Un = UrG."""
+    """IEC 60909-0:2016, eq. (18), with Un = UrG."""
     return c / (1 + xdss_pu * np.sqrt(1 - cos_phi ** 2))
 
 
@@ -183,8 +183,8 @@ def test_a_machine_earthed_at_its_star_point_feeds_a_fault_to_earth_as_k_g_corre
     net, b = earthed_machine_network(rn_ohm, xn_ohm)
     calc_sc(net, fault="1ph", case=case, inverse_y=False, sequence_results=True)
     res = net.res_bus_sc.loc[b]
-    # eq. (20): Z(0)GK = K_G (R(0)G + j X(0)G), and 3 Z_N without K_G; K_G with cmax in both cases
-    z0 = k_g() * complex(0.05, 0.6) + 3 * complex(rn_ohm, xn_ohm)
+    # eq. (20): Z(0)GK = K_G (R(0)G + j X(0)G), and 3 Z_N without K_G; K_G is 1 in the minimum
+    z0 = (k_g() if case == "max" else 1.) * complex(0.05, 0.6) + 3 * complex(rn_ohm, xn_ohm)
     assert np.isclose(zero_impedance(res), z0, rtol=1e-12, atol=0)
     c = C_MAX if case == "max" else 1.
     assert np.isclose(res.ikss_ka, single_phase(res, c, 20.), rtol=1e-12, atol=0)

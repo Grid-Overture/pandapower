@@ -73,7 +73,9 @@ def calc_sc(net, bus=None,
 
             - "max" for maximal current calculation
 
-            - "min" for minimal current calculation
+            - "min" for minimal current calculation: the impedance correction factors (K_T, K_G, K_S, K_SO)
+              are 1, and motors and asynchronous sgens (generator_type "async" and "async_doubly_fed")
+              contribute nothing (IEC 60909-0:2016, 7.1.2)
 
         **lv_tol_percent** (int, 10) voltage tolerance in low voltage grids
 

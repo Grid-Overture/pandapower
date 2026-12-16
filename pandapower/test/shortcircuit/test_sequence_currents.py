@@ -5,7 +5,7 @@
 
 """
 The unbalanced faults by symmetrical components with Z(2) = Z(1): the current into the fault per
-phase and per sequence, against the equations of IEC 60909-0:2001, 4.2.1 to 4.2.4.
+phase and per sequence, against the equations of IEC 60909-0:2016, 7.2.1 to 7.5.
 """
 
 import importlib
@@ -82,13 +82,13 @@ def test_iec60909_equations_at_an_external_grid(inverse_y, case, c, s_sc_mva):
     z1, z0 = ext_grid_impedances(c, s_sc_mva)
     d = z1 * z1 + 2 * z1 * z0  # Z(1)Z(2) + Z(1)Z(0) + Z(2)Z(0) with Z(2) = Z(1)
     expected = {
-        # eq. (29): phase a of the three-phase fault, at c Un / sqrt(3)
+        # eq. (33): phase a of the three-phase fault, at c Un / sqrt(3)
         "3ph": (c * un / SQRT3 / z1, None),
         # eq. (45): Ib = -j c Un / (Z(1) + Z(2))
         "2ph": (-1j * c * un / (2 * z1), None),
-        # eq. (52): Ia = sqrt(3) c Un / (Z(1) + Z(2) + Z(0))
+        # eq. (54): Ia = sqrt(3) c Un / (Z(1) + Z(2) + Z(0))
         "1ph": (SQRT3 * c * un / (2 * z1 + z0), SQRT3 * c * un / (2 * z1 + z0)),
-        # eq. (46) to (48)
+        # eq. (48) to (50)
         "2ph-e": (-1j * c * un * (z0 - A * z1) / d, -SQRT3 * c * un * z1 / d),
     }
     for fault, (current, earth) in expected.items():
@@ -101,7 +101,7 @@ def test_iec60909_equations_at_an_external_grid(inverse_y, case, c, s_sc_mva):
         else:
             assert np.isclose(i_b, current, rtol=1e-12, atol=0)
         if fault == "2ph-e":
-            # eq. (47): Ic = j c Un (Z(0) - a^2 Z(2)) / D
+            # eq. (49): Ic = j c Un (Z(0) - a^2 Z(2)) / D
             assert np.isclose(i_c, 1j * c * un * (z0 - A ** 2 * z1) / d, rtol=1e-12, atol=0)
             assert np.isclose(res.ikss_ka, max(abs(i_b), abs(i_c)), rtol=1e-12, atol=0)
         else:

@@ -1599,6 +1599,33 @@ def _transformer_correction_factor(trafo_df, vk, vkr, sn, cmax, case):
     return np.where(~power_station_unit, kt, 1)
 
 
+def _generator_correction_factor(gen, vn_net, cmax, case):
+    """
+    Synchronous generator impedance correction factor K_G in short circuit calculations,
+    based on the IEC 60909-0:2016 standard, 6.6.1, formula (18). It corrects the positive-,
+    negative- and zero-sequence impedance.
+
+    Parameters:
+        gen: the generator dataframe
+        vn_net: nominal voltage of the generators' buses, kV
+        cmax: voltage factor of the generators' buses for maximum short-circuit currents
+        case: short-circuit calculation case (str, "min"/"max")
+
+    Returns:
+        kg: correction factor of each generator, NaN where its data do not give it
+
+    """
+
+    # "When calculating the minimum short-circuit current use KG = 1." (6.6.1)
+    if case != "max":
+        return np.ones(len(gen))
+
+    pg_percent = np.nan_to_num(gen.pg_percent.values)
+    # Avoid warning by slight zero crossing caused
+    sin_phi = np.sqrt(np.clip(1 - gen.cos_phi.values ** 2, 0, None))
+    return vn_net / (gen.vn_kv.values * (1 + pg_percent / 100)) * cmax / (1 + gen.xdss_pu.values * sin_phi)
+
+
 def get_is_lines(net):
     """
     get indices of lines that are in service and save that information in net

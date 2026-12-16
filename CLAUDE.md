@@ -2,7 +2,7 @@
 
 ## What it is
 
-A public GitHub fork of `e2nIEE/pandapower`. Its short circuit follows IEC 60909-0:2001, and it is
+A public GitHub fork of `e2nIEE/pandapower`. Its short circuit follows IEC 60909-0:2016, and it is
 the short-circuit engine of Grid Overture's GO Studio (`Grid-Overture/go-studio`). GO Studio
 installs it only from a wheel stored in its own repository; nothing here is fetched at build or
 run time.
@@ -21,7 +21,7 @@ GO Studio's ADR 0020 sets three stages:
    changing a number. "Done" is equality with GO Studio's reference set (`go-studio-pandapower`)
    to 1e-9 relative, on IEEE 9, IEEE 14 and the IEC TR 60909-4 network. The reference files are
    copied from GO Studio's `testdata/short-circuit/` with their source commit.
-2. **Stage 2:** corrections to IEC 60909-0:2001. Each correction names the clause it applies and
+2. **Stage 2:** corrections to IEC 60909-0:2016. Each correction names the clause it applies and
    changes numbers on purpose.
 3. **Stage 3:** validation against PowerFactory.
 

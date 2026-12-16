@@ -57,10 +57,11 @@ def _sequence_currents(fault, c, z1, z0=None):
     """
     The symmetrical components (I0, I1, I2) of the current into the fault, per unit, with the
     equivalent voltage source c at 0 degrees on phase a, and an SC_NOTE per bus (0 where none).
-    IEC 60909-0:2001, 4.1: "For the calculation of the initial symmetrical short-circuit current,
-    it is allowed to take Z(2) = Z(1)"; "2ph" is the fault between phases b and c (4.2.2, eq. 45),
-    "2ph-e" that of phases b and c to earth (4.2.3, eq. 46 to 48), "1ph" that of phase a to earth
-    (4.2.4, eq. 52). A Z(0) above UNEARTHED_PU, or not finite, is no path to earth: "1ph" draws
+    IEC 60909-0:2016, 7.1.1: "If Z(2) is not known for the calculation of the initial symmetrical
+    short-circuit current, it is allowed to take Z(2) = Z(1)." (no element gives its Z(2));
+    "2ph" is the fault between phases b and c (7.3, eq. 45),
+    "2ph-e" that of phases b and c to earth (7.4, eq. 48 to 50), "1ph" that of phase a to earth
+    (7.5, eq. 54). A Z(0) above UNEARTHED_PU, or not finite, is no path to earth: "1ph" draws
     (next to) no current there, noted, and "2ph-e" is solved as "2ph". Where the impedances in
     series cancel, nothing is computed.
     """
@@ -228,8 +229,8 @@ def _calc_ikss_1ph(net, ppci, ppci_0, bus_idx):
         i0 = i1 = i2 = np.full(z1.shape, np.nan, dtype=np.complex128)
         note = np.full(z1.shape, ZERO_UNSOLVED)
     _write_sequence_currents(ppci, bus_idx, i0, i1, i2, note, ppci["internal"]["baseI"][bus_idx])
-    # Ikss: the largest current of the faulted phases, a in "1ph" (eq. 52), b or c in "2ph-e"
-    # (eq. 46, 47); not computed where the components are not
+    # Ikss: the largest current of the faulted phases, a in "1ph" (eq. 54), b or c in "2ph-e"
+    # (eq. 48, 49); not computed where the components are not
     if fault == "2ph-e":
         _, i_b, i_c = _phase_currents(i0, i1, i2)
         ikss = np.maximum(np.abs(i_b), np.abs(i_c)) / ppci["internal"]["baseI"][bus_idx]
@@ -338,7 +339,7 @@ def _calc_ith(net, ppci):
     kappa = ppci["bus"][:, KAPPA]
     f = net.f_hz
     n = 1
-    # IEC 60909-0:2001, annex A; m tends to 2 as kappa tends to 2 (no resistance)
+    # IEC 60909-0:2016, annex A; m tends to 2 as kappa tends to 2 (no resistance)
     m = np.full(len(kappa), 2.)
     formula = ~(kappa >= 2)  # also NaN, which stays NaN
     ln_kappa = np.log(kappa[formula] - 1)

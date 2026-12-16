@@ -11,7 +11,7 @@ from pandapower.pd2ppc import _pd2ppc, _ppc2ppci
 from pandapower.pd2ppc_zero import _earthed, _neutral_per_winding, _ohm, _trafo3w_windings, EARTHED_STAR, DELTA, \
     ZIGZAG
 from pandapower.auxiliary import _add_auxiliary_elements, _sum_by_group
-from pandapower.build_branch import get_trafo_values, _transformer_correction_factor, \
+from pandapower.build_branch import get_trafo_values, _transformer_correction_factor, _generator_correction_factor, \
     _calculate_sc_voltages_of_equivalent_transformers_zero_sequence, ZERO_SEQUENCE_COLUMNS
 from pandapower.build_bus import _add_admittance_at_fc, _keep_sc_admittance
 from pandapower.pypower.idx_bus import GS, BS, BASE_KV, BUS_TYPE, NONE
@@ -292,7 +292,8 @@ def _add_sgen_sc_z(net, ppc):
     # implement doubly fed asynchronous generator
     # todo: what is this "_is_elements_final" thing?
     # sgen_wd = net.sgen.loc[net._is_elements_final["sgen"] & (net.sgen.generator_type=="async_doubly_fed")]
-    if len(net.sgen) == 0 or "generator_type" not in net.sgen.columns:
+    # in the minimum case "Contributions of wind power stations units shall be neglected." (IEC 60909-0:2016, 7.1.2)
+    if net._options["case"] == "min" or len(net.sgen) == 0 or "generator_type" not in net.sgen.columns:
         return
 
     sgen_wd = net.sgen.loc[net.sgen.in_service & (net.sgen.generator_type=="async_doubly_fed")]
@@ -352,8 +353,6 @@ def _add_gen_sc_z_kg_ks(net, ppc):
     # Set to zero to avoid nan
     pg_percent = np.nan_to_num(gen.pg_percent.values)
     vn_net = net.bus.loc[gen_buses, "vn_kv"].values
-    # Avoid warning by slight zero crossing caused
-    sin_phi_gen = np.sqrt(np.clip(1 - gen.cos_phi.values**2, 0, None))
 
     # todo: division by net.sn_mva is correct but why does it cause tests to fail????
     gen_base_z_ohm = vn_net ** 2# / net.sn_mva
@@ -365,13 +364,13 @@ def _add_gen_sc_z_kg_ks(net, ppc):
     cmax = ppc["bus"][gen_buses_ppc, C_MAX]
     # if the terminal voltage of the generator is permanently different from the nominal voltage of the generator, it may be
     # reqired to have a correction for U_{rG} as below (compare to equation 18) when calculating maximum SC current:
-    kg = vn_net/(vn_gen * (1+pg_percent/100)) * cmax / (1 + xdss_pu * sin_phi_gen)
+    kg = _generator_correction_factor(gen, vn_net, cmax, net._options["case"])
     # K_G is a bus column: it marks the generator buses, and K_S or K_SO replace it on the generator bus of a power
     # station unit, where it is used only for faults inside the unit
     ppc["bus"][gen_buses_ppc, K_G] = kg
     ppc["bus"][gen_buses_ppc, V_G] = vn_gen
 
-    # each generator gets its own K_G (Z_GK = K_G * Z_G, IEC 60909-0:2001 equation 17), also with several generators on
+    # each generator gets its own K_G (Z_GK = K_G * Z_G, IEC 60909-0:2016 equation 17), also with several generators on
     # one bus; the generators on the bus of a power station unit are corrected later by K_S or K_SO of the unit, and a
     # generator whose K_G cannot be calculated (e.g. cos_phi missing) is not corrected
     unit_buses_ppc = gen_buses_ppc[~gen.power_station_trafo.isnull().values]
@@ -422,6 +421,12 @@ def _add_gen_sc_z_kg_ks(net, ppc):
         ps_trafo_ppc_ix = f + _ps_trafo_real_ix
         ps_trafo_oltc_mask = ps_trafo["oltc"].values.astype(bool)
         ps_gen_buses_ppc = bus_lookup[gen.loc[ps_gen_mask, "bus"]]
+        if net._options["case"] != "max":
+            # "use KS = 1", "use KSO = 1" (IEC 60909-0:2016, 6.7.1 and 6.7.2), and K_G is 1 already. They are written,
+            # not left NaN: they mark the units, whose generator bus is solved on its own (_create_k_updated_ppci)
+            ppc["bus"][ps_gen_buses_ppc, K_SG] = 1.
+            ppc["branch"][ps_trafo_ppc_ix, K_ST] = 1.
+            return
         ps_cmax = ppc["bus"][ps_gen_buses_ppc, C_MAX]
 
         v_trafo_hv, v_trafo_lv = ps_trafo["vn_hv_kv"].values, ps_trafo["vn_lv_kv"].values
@@ -440,6 +445,8 @@ def _add_gen_sc_z_kg_ks(net, ppc):
                    (ps_trafo["tap_max"].values - ps_trafo["tap_neutral"].values))[np.isnan(p_t)] / 100
             p_t[np.isnan(p_t)] = 0.0
 
+        # Avoid warning by slight zero crossing caused
+        sin_phi_gen = np.sqrt(np.clip(1 - gen.cos_phi.values**2, 0, None))
         v_g = vn_gen[ps_gen_mask]
         x_g = xdss_pu[ps_gen_mask]
         p_g = pg_percent[ps_gen_mask] / 100

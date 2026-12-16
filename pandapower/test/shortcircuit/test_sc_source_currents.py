@@ -2,7 +2,7 @@
 
 """
 The current of each source (gen, ext_grid, motor) for the fault at its bus, per phase and per sequence
-(calc_sc(sequence_results=True)): Kirchhoff at the faulted bus with the branch ends, the values of IEC 60909-0:2001
+(calc_sc(sequence_results=True)): Kirchhoff at the faulted bus with the branch ends, the values of IEC 60909-0:2016
 for a source alone and for the generator of a power station unit, and what is not computed.
 """
 
@@ -140,7 +140,8 @@ def test_kirchhoff_with_a_fault_impedance(fault):
 def test_kirchhoff_with_asynchronous_sgens(bus, fault, case):
     """
     Asynchronous sgens have no source results: what the other sources and the branch ends leave of the fault
-    current is the sgens' share, their admittance times the bus's voltage change -Z(1) I, none in the zero sequence.
+    current is the sgens' share, their admittance times the bus's voltage change -Z(1) I, none in the zero sequence
+    nor in the minimum case.
     """
     net = _radial()
     create_sgen(net, bus, p_mw=0., sn_mva=2.5, generator_type="async", current_source=False, rx=0.1, lrc_pu=5.)
@@ -151,7 +152,7 @@ def test_kirchhoff_with_asynchronous_sgens(bus, fault, case):
     y = np.sum(np.sqrt(1 + 0.1 ** 2) / ((0.1 + 1j) * z_sgens))
     res = net.res_bus_sc.loc[bus]
     for s, (left, into_fault) in _residual(net, bus).items():
-        share = 0. if s == "0" else -complex(res.rk_ohm, res.xk_ohm) * into_fault * y
+        share = 0. if s == "0" or case == "min" else -complex(res.rk_ohm, res.xk_ohm) * into_fault * y
         assert abs(left + share) <= 1e-9 * max(abs(into_fault), 1.)
 
 
@@ -160,7 +161,8 @@ def test_a_source_alone_gives_its_own_current(case):
     """
     A three-phase fault at a source's bus: the source alone gives c Un / (sqrt(3) Z), into the source, at 180
     degrees from its contribution: an ext_grid its Sk''Q / (sqrt(3) Un), a gen c Un / (sqrt(3) K_G Z_G)
-    (IEC 60909-0:2001, eq. 17 and 18), a motor c Un / (sqrt(3) Z_M) with Z_M = UrM^2 / (ILR/IrM SrM).
+    (IEC 60909-0:2016, eq. 17 and 18; K_G = 1 in the minimum), a motor c Un / (sqrt(3) Z_M) with
+    Z_M = UrM^2 / (ILR/IrM SrM).
     """
     c = 1.1 if case == "max" else 1.
     un = 20.
@@ -175,7 +177,7 @@ def test_a_source_alone_gives_its_own_current(case):
 
     for k, gen in net.gen.iterrows():
         sin_phi = np.sqrt(1 - gen.cos_phi ** 2)
-        k_g = un / gen.vn_kv * 1.1 / (1 + gen.xdss_pu * sin_phi)
+        k_g = un / gen.vn_kv * 1.1 / (1 + gen.xdss_pu * sin_phi) if case == "max" else 1.
         z_gk = k_g * (gen.rdss_ohm + 1j * gen.xdss_pu * gen.vn_kv ** 2 / gen.sn_mva)
         into = -c * un / (np.sqrt(3) * z_gk)
         res = net.res_gen_sc.loc[k]
@@ -206,7 +208,7 @@ def test_power_station_unit_generators_at_their_terminals():
     """
     A three-phase fault at the generator bus of a power station unit: the generator gives
     I''kG = c U_rG / (sqrt(3) K_G,S Z_G), K_G,S = c_max / (1 + x''d sin phi_rG) with an on-load tap changer
-    (IEC 60909-0:2001, eq. 35 and 36), and K_G,SO = 1 / (1 + p_G) c_max / (1 + x''d sin phi_rG) without one
+    (IEC 60909-0:2016, eq. 35 and 36), and K_G,SO = 1 / (1 + p_G) c_max / (1 + x''d sin phi_rG) without one
     (eq. 40 and 41).
     """
     net = iec_60909_4()

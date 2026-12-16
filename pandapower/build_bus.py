@@ -1086,8 +1086,8 @@ def _keep_sc_admittance(ppc, element, index, y):
 
 def _admittance_at_fc(y):
     """
-    The admittances y of elements R + jX at the equivalent frequency fc of kappa method C (IEC 60909-0:2001,
-    4.3.1.2 c): 1 / (R + jX fc / f), with fc / f = 0.4 at 50 Hz (20 Hz) and at 60 Hz (24 Hz).
+    The admittances y of elements R + jX at the equivalent frequency fc of kappa method C (IEC 60909-0:2016,
+    8.1.2 c): 1 / (R + jX fc / f), with fc / f = 0.4 at 50 Hz (20 Hz) and at 60 Hz (24 Hz).
     """
     y_c = np.zeros(len(y), dtype=np.complex128)
     z = 1 / y[y != 0]

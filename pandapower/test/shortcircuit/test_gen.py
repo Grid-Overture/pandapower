@@ -10,7 +10,8 @@ import pandas as pd
 import pytest
 
 from pandapower.create import create_empty_network, create_bus, create_gen, create_line_from_parameters, create_switch, \
-    create_ext_grid
+    create_ext_grid, create_transformer_from_parameters
+from pandapower.run import runpp
 from pandapower.shortcircuit.calc_sc import calc_sc
 from pandapower.test.shortcircuit.reference_cases import with_unit_kg
 
@@ -68,17 +69,18 @@ def test_branch_max_gen(gen_three_bus_example):
 def test_min_gen(one_line_one_generator):
     net = one_line_one_generator
     calc_sc(net, case="min")
-    assert np.allclose(net.res_bus_sc.ikss_ka.values[:3], [1.3996195, 1.3697407, 1.3996195], atol=1e-3)
-    # assert abs(net.res_bus_sc.ikss_ka.at[0] - 1.3996195) < 1e-7
-    # assert abs(net.res_bus_sc.ikss_ka.at[2] - 1.3996195) < 1e-7
-    # assert abs(net.res_bus_sc.ikss_ka.at[1] - 1.3697407) < 1e-7
+    # two generators of Z_G in parallel, with K_G = 1, and the line at its end temperature
+    z_g = (0.001 + 1j * 0.2 * 10.5 ** 2 / 2.5) / 2
+    z_line = 0.1548 * (1 + 0.004 * (165 - 20)) + 1j * 0.0816814
+    ikss_ka = 10. / np.sqrt(3) / np.abs([z_g, z_g + z_line, z_g])
+    assert np.allclose(net.res_bus_sc.ikss_ka.values[:3], ikss_ka, rtol=1e-9, atol=0)
     assert pd.isnull(net.res_bus_sc.ikss_ka.at[3])
 
 
 def test_branch_min_gen(gen_three_bus_example):
     net = gen_three_bus_example
     calc_sc(net, case="min", branch_results=True)
-    assert np.allclose(net.res_line_sc.ikss_ka.values, np.array([0.44487882, 1.10747517]), atol=1e-3)
+    assert np.allclose(net.res_line_sc.ikss_ka.values, np.array([0.44525441, 1.06427483]), rtol=1e-7, atol=0)
 
 
 def test_max_gen_fault_impedance(one_line_one_generator):
@@ -232,9 +234,14 @@ def two_generators_one_bus():
 
 @pytest.mark.parametrize("case", ("max", "min"))
 def test_kg_per_generator(two_generators_one_bus, case):
-    # each generator of a bus is corrected with its own K_G: the same as each Z_GK written whole with K_G = 1
+    # each generator of a bus is corrected with its own K_G: the same as each Z_GK written whole with K_G = 1; in the
+    # minimum none is, and the data only K_G takes change nothing
     net = two_generators_one_bus
-    expected = with_unit_kg(net)
+    if case == "max":
+        expected = with_unit_kg(net)
+    else:
+        expected = copy.deepcopy(net)
+        expected.gen[["cos_phi", "pg_percent"]] = 1., 0.
     reversed_order = copy.deepcopy(net)
     reversed_order.gen = reversed_order.gen.iloc[::-1]
     for n in (net, expected, reversed_order):
@@ -267,7 +274,7 @@ def test_generator_without_kg(two_generators_one_bus, same_bus):
 
 @pytest.mark.parametrize("f_hz", (50., 60.))
 def test_ith_network_frequency(gen_three_bus_example, f_hz):
-    # m of IEC 60909-0:2001 4.8 and annex A with the network frequency
+    # m of IEC 60909-0:2016, 14 and annex A, with the network frequency
     net = gen_three_bus_example
     net.f_hz = f_hz
     tk_s = 0.5
@@ -276,6 +283,78 @@ def test_ith_network_frequency(gen_three_bus_example, f_hz):
     kappa = ip / (np.sqrt(2) * ikss)
     m = (np.exp(4 * f_hz * tk_s * np.log(kappa - 1)) - 1) / (2 * f_hz * tk_s * np.log(kappa - 1))
     assert np.allclose(net.res_bus_sc.ith_ka.values, ikss * np.sqrt(m + 1), rtol=1e-9, atol=0)
+
+
+def power_station_unit(oltc):
+    """
+    A 110 kV grid and a unit of a 100 MVA generator of 10.5 kV on a 10 kV bus, with data that keep every factor of the
+    maximum case from being 1. Returns the network, and by hand Z_Q, Z_THV and Z(0) at 110 kV and Z_G, in ohms.
+    """
+    net = create_empty_network(sn_mva=7.)
+    hv, lv = create_bus(net, 110.), create_bus(net, 10.)
+    create_ext_grid(net, hv, s_sc_max_mva=2000., s_sc_min_mva=1500., rx_max=0.1, rx_min=0.1, x0x_max=1.2, x0x_min=1.2,
+                    r0x0_max=0.1, r0x0_min=0.1)
+    trafo = create_transformer_from_parameters(
+        net, hv, lv, sn_mva=100., vn_hv_kv=120., vn_lv_kv=10.5, vk_percent=12., vkr_percent=0.5, pfe_kw=0.,
+        i0_percent=0., vector_group="YNd", vk0_percent=11., vkr0_percent=0.5, mag0_percent=100., mag0_rx=0.,
+        si0_hv_partial=0.9, oltc=oltc, pt_percent=5., power_station_unit=True)
+    create_gen(net, lv, p_mw=90., vn_kv=10.5, sn_mva=100., xdss_pu=0.16, rdss_ohm=0.005, cos_phi=0.9, pg_percent=5.,
+               power_station_trafo=trafo)
+    x_q = 110. ** 2 / 1500. / np.sqrt(1 + 0.1 ** 2)
+    z_t, z_t0 = (complex(0.5, np.sqrt(vk ** 2 - 0.5 ** 2)) / 100 * 120. ** 2 / 100. for vk in (12., 11.))
+    z_0 = 1 / (1 / (1.2 * x_q * (0.1 + 1j)) + 1 / z_t0)
+    return net, x_q * (0.1 + 1j), z_t, z_0, 0.005 + 1j * 0.16 * 10.5 ** 2 / 100.
+
+
+@pytest.mark.parametrize("inverse_y", (True, False))
+@pytest.mark.parametrize("use_pre_fault_voltage", (False, True))
+@pytest.mark.parametrize("oltc", (True, False))
+def test_min_power_station_unit(oltc, use_pre_fault_voltage, inverse_y):
+    """
+    IEC 60909-0:2016, 7.1.2, "The impedance correction factors are equal to 1.": the unit is t_r^2 Z_G + Z_THV, with or
+    without an on-load tap changer. At its generator bus the voltage is U_rG and not Un, as in the maximum case (7.2.2
+    and 7.2.3): the fault is solved in the network of the unit (_create_k_updated_ppci), which the factors of 1 mark.
+    """
+    net, z_q, z_t, _, z_g = power_station_unit(oltc)
+    if use_pre_fault_voltage:
+        runpp(net)  # 1 pu at both buses
+    calc_sc(net, case="min", use_pre_fault_voltage=use_pre_fault_voltage, inverse_y=inverse_y, sequence_results=True)
+    t_r2 = (120. / 10.5) ** 2
+    z_k = [1 / (1 / z_q + 1 / (t_r2 * z_g + z_t)), 1 / (1 / z_g + t_r2 / (z_q + z_t))]
+    assert np.allclose(net.res_bus_sc.rk_ohm + 1j * net.res_bus_sc.xk_ohm, z_k, rtol=1e-9, atol=0)
+    assert np.allclose(net.res_bus_sc.ikss_ka, np.array([110., 10.5]) / np.sqrt(3) / np.abs(z_k), rtol=1e-9, atol=0)
+    if not use_pre_fault_voltage:
+        assert np.isclose(net.res_gen_sc.ikss1_ka.at[0], 10.5 / np.sqrt(3) / abs(z_g), rtol=1e-9, atol=0)
+
+
+@pytest.mark.parametrize("oltc", (True, False))
+def test_min_power_station_unit_fault_to_earth(oltc):
+    # K_S and K_SO are 1 in the negative and the zero sequence too
+    net, z_q, z_t, z_0, z_g = power_station_unit(oltc)
+    calc_sc(net, case="min", fault="1ph", bus=0, sequence_results=True)
+    z_1 = 1 / (1 / z_q + 1 / ((120. / 10.5) ** 2 * z_g + z_t))
+    res = net.res_bus_sc.loc[0]
+    assert np.isclose(complex(res.rk0_ohm, res.xk0_ohm), z_0, rtol=1e-9, atol=0)
+    assert np.isclose(res.ikss_ka, np.sqrt(3) * 110. / abs(2 * z_1 + z_0), rtol=1e-9, atol=0)
+
+
+@pytest.mark.parametrize("fault", ("3ph", "2ph", "1ph", "2ph-e"))
+@pytest.mark.parametrize("kappa_method", ("B", "C"))
+def test_min_gen_needs_no_data_of_the_correction_factors(kappa_method, fault):
+    peak = fault in ("3ph", "2ph")
+    results = []
+    for given in (True, False):
+        net = power_station_unit(True)[0]
+        # a generator outside a unit, earthed at its star point
+        create_gen(net, 0, p_mw=10., vn_kv=115., sn_mva=50., xdss_pu=0.2, rdss_ohm=1., cos_phi=0.8, earthed=True,
+                   r0_ohm=2., x0_ohm=20.)
+        if not given:
+            net.gen = net.gen.drop(columns=["cos_phi", "pg_percent"])
+        calc_sc(net, case="min", fault=fault, ip=peak, ith=peak, kappa_method=kappa_method, sequence_results=True)
+        results.append(net)
+    assert np.isfinite(results[0].res_bus_sc.ikss_ka.at[0])
+    for table in ("res_bus_sc", "res_gen_sc"):
+        pd.testing.assert_frame_equal(results[0][table], results[1][table])
 
 
 if __name__ == '__main__':

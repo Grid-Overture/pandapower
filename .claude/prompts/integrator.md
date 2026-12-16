@@ -11,7 +11,7 @@ that fails otherwise:
   `CLAUDE.md` met or answered in one line.
 - **Stage 1 changes no number.** A stage 1 ticket proves equality with GO Studio's
   `go-studio-pandapower` reference set to 1e-9 relative on the networks its ticket names, in a
-  test that runs in the CI. A stage 2 change names the IEC 60909-0:2001 clause it applies and
+  test that runs in the CI. A stage 2 change names the IEC 60909-0:2016 clause it applies and
   quotes it.
 - **It is pandapower's style:** its tables, options and tests; no separate engine, no copy of GO
   Studio's code.

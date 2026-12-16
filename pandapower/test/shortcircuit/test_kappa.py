@@ -3,7 +3,7 @@
 # Copyright (c) 2016-2026 by University of Kassel and Fraunhofer Institute for Energy Economics
 # and Energy System Technology (IEE), Kassel. All rights reserved.
 
-"""kappa of method C (IEC 60909-0:2001, 4.3.1.2 c) and m of Ith (4.8, annex A), worked by hand."""
+"""kappa of method C (IEC 60909-0:2016, 8.1.2 c) and m of Ith (14, annex A), worked by hand."""
 
 import warnings
 
@@ -22,7 +22,8 @@ XDSS, COS_PHI = 0.2, 0.8
 def add(net, bus, element, case="max"):
     """
     Adds an element (name, MVA, R/X) to a bus, and returns its R + jX in ohm in kappa's network, by hand: a
-    generator's with K_G (equations 17 and 18) and R_Gf (3.6.1) whatever its R/X, None where the case leaves it out.
+    generator's with K_G (equations 17 and 18; 1 in the minimum) and R_Gf (8.1.1) whatever its R/X, None where the
+    case leaves it out.
     """
     name, s, rx = element
     vn = net.bus.vn_kv.at[bus]
@@ -31,7 +32,8 @@ def add(net, bus, element, case="max"):
         x = XDSS * vn ** 2 / s
         create_gen(net, bus, p_mw=0., vn_kv=vn, sn_mva=s, xdss_pu=XDSS, rdss_ohm=rx * x, cos_phi=COS_PHI)
         r_gf = 0.15 if vn <= 1 else 0.07 if s < 100 else 0.05
-        return 1.1 / (1 + XDSS * np.sqrt(1 - COS_PHI ** 2)) * x * (r_gf + 1j)
+        k_g = 1.1 / (1 + XDSS * np.sqrt(1 - COS_PHI ** 2)) if case == "max" else 1.
+        return k_g * x * (r_gf + 1j)
     if name == "ext_grid":
         create_ext_grid(net, bus, s_sc_max_mva=s, s_sc_min_mva=s, rx_max=rx, rx_min=rx)
         z = c * vn ** 2 / s
@@ -46,7 +48,7 @@ def add(net, bus, element, case="max"):
         z = vn ** 2 / s
         y = vn ** 2 * np.sqrt(1 + rx ** 2) / (z * (rx + 1j))
         create_ward(net, bus, 0., 0., pz_mw=y.real, qz_mvar=y.imag)
-    return None if name == "motor" and case == "min" else z * (rx + 1j) / np.sqrt(1 + rx ** 2)
+    return None if name in ("motor", "async") and case == "min" else z * (rx + 1j) / np.sqrt(1 + rx ** 2)
 
 
 def at_fc(z):

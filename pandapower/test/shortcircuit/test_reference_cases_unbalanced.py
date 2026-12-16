@@ -12,8 +12,8 @@ import pytest
 from pandapower.shortcircuit import calc_sc
 from pandapower.shortcircuit.currents import SOLVED_AS_2PH
 from pandapower.shortcircuit.results import SC_NOTES
-from pandapower.test.shortcircuit.reference_cases import CASES, LV_TOL_PERCENT, STUDY_CASES, load_network, \
-    locations, mismatches, read_set, with_windings
+from pandapower.test.shortcircuit.reference_cases import CASES, LV_TOL_PERCENT, STUDY_CASES, locations, \
+    mismatches, network_of_the_set, read_set
 
 # the set's fault types and pandapower's
 FAULTS = {"2ph": "2ph", "2ph-e": "2ph-e", "1ph-e": "1ph"}
@@ -30,8 +30,7 @@ def expected_rows(case, study_case, fault):
 @pytest.mark.parametrize("case", CASES)
 def test_unbalanced_ikss_equals_the_set(case, study_case, fault):
     expected = expected_rows(case, study_case, fault)
-    # the three-winding transformers with the windings GO Studio wires them by
-    net = with_windings(load_network(case, study_case), case)
+    net = network_of_the_set(case, study_case)
     assert sorted(locations(net).index) == sorted(expected.location)
 
     calc_sc(net, fault=FAULTS[fault], case=study_case, lv_tol_percent=LV_TOL_PERCENT, inverse_y=False,
