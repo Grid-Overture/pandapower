@@ -421,7 +421,7 @@ def create_source(net, bus, source, p_mw=0.):
 def source_admittance(source, case):
     """The admittance of create_source's sources in siemens, by hand."""
     c = 1.1 if case == "max" else 1.
-    if source == "gen":  # K_G Z_G, IEC 60909-0:2001, eq. (17) and (18)
+    if source == "gen":  # K_G Z_G, IEC 60909-0:2016, eq. (17) and (18)
         k_g = 1.1 / (1 + 0.2 * 0.6) if case == "max" else 1.
         return 1 / k_g / (0.08 + 1j * 0.2 * 20. ** 2 / 50.)
     if source != "ext_grid" and case == "min":  # neither motors nor wind units: IEC 60909-0:2016, 7.1.2

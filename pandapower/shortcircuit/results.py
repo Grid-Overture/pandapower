@@ -208,13 +208,13 @@ def _get_source_sequence_results(net, ppc, ppc_0, bus):
     """
     res_gen_sc, res_ext_grid_sc and res_motor_sc: the current from each source's bus into the source, for the fault
     at that bus, per phase and per sequence. With the equivalent voltage source, «the only active voltage of the
-    system» (IEC 60909-0:2001, 2.3.1), a source is its admittance to earth Y at its bus, and its current is the
+    system» (IEC 60909-0:2016, 5.3.1), a source is its admittance to earth Y at its bus, and its current is the
     bus's voltage change times it: Y dV, dV = -Z_kk I in each sequence, Z_kk the bus's Thevenin impedance without
     the fault impedance and I the fault's currents (IKSS_SEQ0 to IKSS_SEQ2), as the branch ends take it
     (currents._calc_branch_sequences). Where a fault to earth is solved as "2ph", dV(0) = dV(2), as there.
 
     The generators of a power station unit stand at its generator bus as pandapower solves a fault there: at K_G,S
-    Z_G (K_G,SO without on-load tap changer), the currents scaled by U_rG / Un, which gives IEC 60909-0:2001
+    Z_G (K_G,SO without on-load tap changer), the currents scaled by U_rG / Un, which gives IEC 60909-0:2016
     eq. (35) and (40), I''kG = c U_rG / (sqrt(3) K_G,S Z_G), in "3ph" and "2ph"; at Z_G / K_SG in the faults to
     earth, whose network takes the unit's K_SG.
 

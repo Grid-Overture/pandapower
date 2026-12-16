@@ -274,7 +274,7 @@ def test_generator_without_kg(two_generators_one_bus, same_bus):
 
 @pytest.mark.parametrize("f_hz", (50., 60.))
 def test_ith_network_frequency(gen_three_bus_example, f_hz):
-    # m of IEC 60909-0:2001 4.8 and annex A with the network frequency
+    # m of IEC 60909-0:2016, 14 and annex A, with the network frequency
     net = gen_three_bus_example
     net.f_hz = f_hz
     tk_s = 0.5

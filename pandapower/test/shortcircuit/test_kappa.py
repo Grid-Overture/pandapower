@@ -3,7 +3,7 @@
 # Copyright (c) 2016-2026 by University of Kassel and Fraunhofer Institute for Energy Economics
 # and Energy System Technology (IEE), Kassel. All rights reserved.
 
-"""kappa of method C (IEC 60909-0:2001, 4.3.1.2 c) and m of Ith (4.8, annex A), worked by hand."""
+"""kappa of method C (IEC 60909-0:2016, 8.1.2 c) and m of Ith (14, annex A), worked by hand."""
 
 import warnings
 
@@ -22,7 +22,7 @@ XDSS, COS_PHI = 0.2, 0.8
 def add(net, bus, element, case="max"):
     """
     Adds an element (name, MVA, R/X) to a bus, and returns its R + jX in ohm in kappa's network, by hand: a
-    generator's with K_G (equations 17 and 18; 1 in the minimum) and R_Gf (3.6.1) whatever its R/X, None where the
+    generator's with K_G (equations 17 and 18; 1 in the minimum) and R_Gf (8.1.1) whatever its R/X, None where the
     case leaves it out.
     """
     name, s, rx = element

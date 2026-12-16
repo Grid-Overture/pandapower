@@ -2,7 +2,7 @@
 
 """
 The current of each source (gen, ext_grid, motor) for the fault at its bus, per phase and per sequence
-(calc_sc(sequence_results=True)): Kirchhoff at the faulted bus with the branch ends, the values of IEC 60909-0:2001
+(calc_sc(sequence_results=True)): Kirchhoff at the faulted bus with the branch ends, the values of IEC 60909-0:2016
 for a source alone and for the generator of a power station unit, and what is not computed.
 """
 
@@ -161,7 +161,7 @@ def test_a_source_alone_gives_its_own_current(case):
     """
     A three-phase fault at a source's bus: the source alone gives c Un / (sqrt(3) Z), into the source, at 180
     degrees from its contribution: an ext_grid its Sk''Q / (sqrt(3) Un), a gen c Un / (sqrt(3) K_G Z_G)
-    (IEC 60909-0:2001, eq. 17 and 18; K_G = 1 in the minimum), a motor c Un / (sqrt(3) Z_M) with
+    (IEC 60909-0:2016, eq. 17 and 18; K_G = 1 in the minimum), a motor c Un / (sqrt(3) Z_M) with
     Z_M = UrM^2 / (ILR/IrM SrM).
     """
     c = 1.1 if case == "max" else 1.
@@ -208,7 +208,7 @@ def test_power_station_unit_generators_at_their_terminals():
     """
     A three-phase fault at the generator bus of a power station unit: the generator gives
     I''kG = c U_rG / (sqrt(3) K_G,S Z_G), K_G,S = c_max / (1 + x''d sin phi_rG) with an on-load tap changer
-    (IEC 60909-0:2001, eq. 35 and 36), and K_G,SO = 1 / (1 + p_G) c_max / (1 + x''d sin phi_rG) without one
+    (IEC 60909-0:2016, eq. 35 and 36), and K_G,SO = 1 / (1 + p_G) c_max / (1 + x''d sin phi_rG) without one
     (eq. 40 and 41).
     """
     net = iec_60909_4()

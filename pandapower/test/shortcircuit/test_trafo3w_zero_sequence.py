@@ -5,7 +5,7 @@
 
 """
 The zero sequence of a three-winding transformer by the connection of each winding, worked by hand on the star
-equivalent (IEC 60909-0:2001, eq. (11) and (13); the winding arrangements of IEC TR 60909-4, table 1):
+equivalent (IEC 60909-0:2016, eq. (11) and (13); the winding arrangements of IEC TR 60909-4, table 1):
 
 - every combination of YN, Y and D: an earthed star's leg joins its bus to the star point, a delta's leg earths
   the star point, an unearthed star's leg is open, and a transformer without an earthed winding is open;
@@ -72,14 +72,14 @@ def network(vector_group, vk0=VK0, vkr0=VKR0, sn_mva=SN_MVA, **kwargs):
 
 
 def k_t(vk_percent, vkr_percent):
-    """IEC 60909-0:2001, eq. (13): K_TAB = 0.95 cmax / (1 + 0.6 x_TAB), x_TAB on the pair's rating."""
+    """IEC 60909-0:2016, eq. (13): K_TAB = 0.95 cmax / (1 + 0.6 x_TAB), x_TAB on the pair's rating."""
     return 0.95 * C_MAX / (1 + 0.6 * np.sqrt(vk_percent ** 2 - vkr_percent ** 2) / 100)
 
 
 def legs(case, vk0=VK0, vkr0=VKR0, sn_mva=SN_MVA):
     """
     Z(0) of the hv, mv and lv legs of the star equivalent in ohms at each winding's rated voltage (IEC
-    60909-0:2001, eq. (11)), each pair corrected by its K_T in the maximum case.
+    60909-0:2016, eq. (11)), each pair corrected by its K_T in the maximum case.
     """
     pairs = []
     for k, (a, b) in enumerate(((0, 1), (1, 2), (0, 2))):

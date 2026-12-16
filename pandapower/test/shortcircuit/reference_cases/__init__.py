@@ -143,7 +143,7 @@ def with_windings(net, case):
 def with_unit_kg(net, lv_tol_percent=LV_TOL_PERCENT):
     """
     A copy of the network with the data GO Studio gives each generator so that pandapower's K_G is 1:
-    Z_GK = K_G * Z_G written whole (IEC 60909-0:2001 equations 17 and 18), with vn_kv = c_max * Un,
+    Z_GK = K_G * Z_G written whole (IEC 60909-0:2016 equations 17 and 18), with vn_kv = c_max * Un,
     cos_phi 1 and pg_percent 0. Generators of a power station unit are left as they are (no case has one).
 
     The minimum case uses it to compare with the set: the set holds the minimum GO Studio computed with K_G, and

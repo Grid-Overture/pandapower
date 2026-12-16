@@ -555,7 +555,7 @@ def _ohm(df, column):
 def _add_gen_sc_impedance_zero(net, ppc):
     """
     The generators earthed at their star point, as an admittance to earth of K_G Z(0)G + 3 Z_N
-    (IEC 60909-0:2001, 3.6.1, eq. 20: K_G corrects Z(0)G, not the impedance between the neutral
+    (IEC 60909-0:2016, 6.6.1, eq. 20: K_G corrects Z(0)G, not the impedance between the neutral
     and earth), with K_G of eq. 18 as for the positive sequence. A generator not earthed has no
     zero-sequence path to earth.
     """
@@ -745,7 +745,7 @@ def _add_trafo3w_sc_impedance_zero(net, ppc):
 
     - an earthed star (YN): its leg joins its bus to the star, in series with 3 Z_N, the winding's neutral
       impedance (rn_hv_ohm, xn_hv_ohm, rn_mv_ohm, xn_mv_ohm, rn_lv_ohm, xn_lv_ohm; 0 where not given), in per
-      unit on its bus's voltage and without K_T (IEC 60909-0:2001, 3.3.3);
+      unit on its bus's voltage and without K_T (IEC 60909-0:2016, 6.3.3);
     - a delta (D): its leg is open at its bus and closed to earth inside the transformer, an admittance to
       earth at the star;
     - an unearthed star (Y): its leg is open.
