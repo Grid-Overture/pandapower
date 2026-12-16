@@ -416,6 +416,21 @@ def _calc_ith(net, ppci):
 #     return I_ikss_G
 
 
+def _voltages_of_currents(net, ppci, current):
+    """
+    The voltage of every internal bus (row) in each fault (column), per unit, of the currents in kA fed into every
+    bus (column) in each fault (row): Zbus times them, from its inverse or Ybus's factorization.
+    """
+    current = (current * ppci["internal"]["baseI"]).T
+    if net["_options"]["inverse_y"]:
+        return np.dot(ppci["internal"]["Zbus"], current)
+    ybus_fact = ppci["internal"]["ybus_fact"]
+    V = np.zeros(current.shape, dtype=np.complex128)
+    for ix in range(current.shape[1]):
+        V[:, ix] = ybus_fact(current[:, ix])
+    return V
+
+
 def _calc_branch_currents(net, ppci, bus_idx):
     n_sc_bus = np.shape(bus_idx)[0]
 
@@ -454,15 +469,7 @@ def _calc_branch_currents(net, ppci, bus_idx):
         for ix, b in enumerate(bus_idx):
             current[ix, b] += ppci["bus"][b, IKSS2]
 
-        # calculate voltage source branch current
-        if net["_options"]["inverse_y"]:
-            Zbus = ppci["internal"]["Zbus"]
-            V = np.dot((current * baseI), Zbus).T
-        else:
-            ybus_fact = ppci["internal"]["ybus_fact"]
-            V = np.zeros((n_bus, n_sc_bus), dtype=np.complex128)
-            for ix, b in enumerate(bus_idx):
-                V[:, ix] = ybus_fact(current[ix, :] * baseI)
+        V = _voltages_of_currents(net, ppci, current)
 
         fb = np.real(ppci["branch"][:, 0]).astype(np.int64)
         tb = np.real(ppci["branch"][:, 1]).astype(np.int64)
@@ -532,7 +539,6 @@ def nan_minmax(a, rows, argminmax):
 
 def _calc_branch_currents_complex(net, ppci, bus_idx):
     net["ppci"] = ppci  #todo remove this
-    n_sc_bus = np.shape(bus_idx)[0]
 
     case = net._options["case"]
     minmax = np.nanmin if case == "min" else np.nanmax
@@ -545,7 +551,6 @@ def _calc_branch_currents_complex(net, ppci, bus_idx):
     Yf = ppci["internal"]["Yf"]
     Yt = ppci["internal"]["Yt"]
     baseI = ppci["internal"]["baseI"]
-    n_bus = ppci["bus"].shape[0]
     fb = np.real(ppci["branch"][:, 0]).astype(np.int64)
     tb = np.real(ppci["branch"][:, 1]).astype(np.int64)
 
@@ -641,15 +646,7 @@ def _calc_branch_currents_complex(net, ppci, bus_idx):
             # current[ix, b] -= ppci["bus"][b, IKSS2] * np.exp(np.deg2rad(ppci["bus"][b, PHI_IKSS2_DEGREE])*1j)
             current[ix, b] -= ikss2[b]
 
-        # calculate voltage source branch current
-        if net["_options"]["inverse_y"]:
-            Zbus = ppci["internal"]["Zbus"]
-            V = np.dot(Zbus, (current * baseI).T)
-        else:
-            ybus_fact = ppci["internal"]["ybus_fact"]
-            V = np.zeros((n_bus, n_sc_bus), dtype=np.complex128)
-            for ix, b in enumerate(bus_idx):
-                V[:, ix] = ybus_fact(current[ix, :] * baseI)
+        V = _voltages_of_currents(net, ppci, current)
 
         fb = np.real(ppci["branch"][:, 0]).astype(np.int64)
         tb = np.real(ppci["branch"][:, 1]).astype(np.int64)
