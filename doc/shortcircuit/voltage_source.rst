@@ -69,7 +69,7 @@ The generator correction factor :math:`K_G` is given as:
 
 .. math::
 
-    K_G = \frac{V_{N, gen}}{V_{N, bus}} \cdot \frac{c_{max}}{1 + x_{dss} \cdot sin(\varphi)}
+    K_G = \frac{V_{N, bus}}{V_{N, gen}} \cdot \frac{c_{max}}{1 + x_{dss} \cdot sin(\varphi)}
     
 where :math:`V_{N, bus}` is the rated voltage of the bus the generator is connected to and :math:`V_{N, gen}` is the rated voltage of the 
 generator which is defined by the parameter :math:`\text{sn\_kva}` in the gen table. The rated phasor angle :math:`\varphi` is given as:
