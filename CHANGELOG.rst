@@ -31,6 +31,7 @@ Change Log
 - [FIXED] short circuit: kappa method C (``ip_ka``, ``ith_ka``) keeps the external grids, motors, asynchronous ``sgen`` and wards at a generator's bus, and takes the reactance of an element without resistance to the equivalent frequency (IEC 60909-0:2001, 4.3.1.2 c)
 - [FIXED] short circuit: kappa method C takes each element of a bus to the equivalent frequency on its own, not their sum, which gave another kappa where elements of different R/X share a bus
 - [FIXED] short circuit: ``ith_ka`` keeps its d.c. component with kappa above 1.99; m was set to 0 there, and tends to 2 (IEC 60909-0:2001, annex A)
+- [FIXED] short circuit: with ``branch_results=True``, a current source (``sgen.current_source``) gives no current in the branches of a part of the network that nothing joins to the fault, in ``fault="3ph"``, ``"2ph"`` and ``"1ph"`` (IEC 60909-0:2016, 7.2.1, formula (34)); the voltages and powers there are those without it
 
 [3.5.6] - 2026-10-07
 -------------------------------

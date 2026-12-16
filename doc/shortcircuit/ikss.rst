@@ -250,6 +250,8 @@ which can be converted into:
  
     \underline{I}''_{kIIj} = \frac{1}{\underline{Z}_{jj}} \cdot \sum_{m=1}^{n}{\underline{Z}_{jm} \cdot \underline{I}_{kC, m}}
 
+Where nothing joins bus :math:`m` to the fault, :math:`\underline{Z}_{jm}` is zero: the converter elements there give no current, neither at the fault nor in the branches.
+
 To calculate all SC currents for faults at each bus simultaneously, this can be generalized into the following matrix equation:
 
 .. math::
