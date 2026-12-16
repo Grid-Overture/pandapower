@@ -13,3 +13,4 @@ ikss0_ka, ikss1_ka, ikss2_ka;float;initial short-circuit current into the fault,
 ikss0_degree, ikss1_degree, ikss2_degree;float;its angle, from the equivalent voltage source of phase a (sequence_results) [degree]
 ike_ka;float;initial short-circuit current to earth, faults to earth only (sequence_results) [kA]
 note;string;why the fault is not computed at the bus or solved otherwise, empty if neither (sequence_results)
+earth_path;string;what earths the part of the zero-sequence network the bus is in, faults to earth only: equipment, line capacitance (the lines' c0_nf_per_km alone) or none, empty where the zero sequence is not solved. It tells what is connected, not how much it carries: a very weak earthing is equipment, and so are a trafo's magnetisation and the gf0_pu and bf0_pu of an impedance, even one that stands for a line (sequence_results)

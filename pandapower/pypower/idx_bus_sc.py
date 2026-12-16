@@ -52,4 +52,8 @@ SC_NOTE              = start + 33
 GS_C = start + 34
 BS_C = start + 35
 
-bus_cols_sc = 36
+# what earths the part of the zero-sequence network a faulted bus is in (impedance.EQUIPMENT,
+# impedance.LINE_CAPACITANCE), in the zero-sequence ppc
+EARTH_PATH = start + 36
+
+bus_cols_sc = 37
