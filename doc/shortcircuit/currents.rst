@@ -72,8 +72,9 @@ parameters "r_fault_ohm" and/or "x_fault_ohm" in the "calc_sc" function call, wh
 reactance parts of the impedance at the point of the short-circuit. For the phase-to-phase (i.e. three-phase and
 two-phase) short-circuits this will be the arc resistance.
 
-The power system units can be considered by setting the parameters "power_station_unit" and "oltc" of the transformer
-(:code:`net.trafo`) and "power_station_trafo" of generator (:code:`net.gen`).
+The power station units can be considered by setting "power_station_trafo" of the generators (:code:`net.gen`) or
+"power_station_unit" of the transformer (:code:`net.trafo`), and "oltc" of the transformer. What forms a unit is described
+with the :ref:`synchronous generator <power_station_unit_sc>`.
 
 Note that the short-circuit currents are calculated in the complex domain, which allows obtaining the branch-related
 values for current magnitude and phase angle. In the case of transformers with rated voltage values unequal to the bus

@@ -541,7 +541,8 @@ def _calc_r_x_y_from_dataframe(net, trafo_df, vn_trafo_lv, vn_lv, ppc, sequence=
                 bus_lookup = net._pd2ppc_lookups["bus"]
                 cmax = ppc["bus"][bus_lookup[net.trafo.lv_bus.values], C_MAX]
                 case = net._options["case"]
-                kt = _transformer_correction_factor(trafo_df, trafo_df.vk_percent, trafo_df.vkr_percent, trafo_df.sn_mva, cmax, case)
+                without_kt = _power_station_units(net)[2]["trafo"]
+                kt = _transformer_correction_factor(without_kt, trafo_df.vk_percent, trafo_df.vkr_percent, trafo_df.sn_mva, cmax, case)
                 r *= kt
                 x *= kt
     else:
@@ -1564,13 +1565,139 @@ def _end_temperature_correction_factor(net, short_circuit=False, dc=False):
     return r_correction_for_temperature
 
 
-def _transformer_correction_factor(trafo_df, vk, vkr, sn, cmax, case):
+def _power_station_units(net):
+    """
+    The power station units of the short circuit (IEC 60909-0:2016, 6.7): the generators and the transformer that K_S
+    or K_SO corrects as a whole.
+
+    A unit is a two-winding transformer in service and every generator in service at the node of its low-voltage side
+    (buses joined by closed bus-bus switches are one node). A generator there names it (gen.power_station_trafo) or,
+    where none names a transformer, it is the only one there marked trafo.power_station_unit. With several generators,
+    all have the same vn_kv and, in the maximum case, the same pg_percent (0 where not given; also with an on-load tap
+    changer, whose formula (22) does not use it). In the maximum case all have their cos_phi.
+
+    Returns:
+        unit: for each row of net.gen, the row of net.trafo of its unit, -1 where it is in none
+        why: for each row of net.gen, why the transformer named or marked there is in no unit with it, "" where none is
+        without_kt: for "trafo" and "trafo3w", whether K_T does not correct each transformer: those of a unit, and those
+            marked power_station_unit that no synchronous generator names or has at its bus on their lower side (the
+            unit transformers of wind power stations, 6.8.1)
+    """
+    gen, trafo = net.gen, net.trafo
+    unit, why = np.full(len(gen), -1, dtype=np.int64), np.full(len(gen), "", dtype=object)
+    without_kt = {}
+    for table in ("trafo", "trafo3w"):
+        marks = net[table].get("power_station_unit")
+        without_kt[table] = np.zeros(len(net[table]), dtype=bool) if marks is None else \
+            marks.fillna(False).values.astype(bool)
+    rows = np.flatnonzero(net["_is_elements"]["gen"])  # the generators in service
+    if not len(rows):
+        return unit, why, without_kt
+    given = gen.power_station_trafo.notna().values[rows]
+    if not (given.any() or without_kt["trafo"].any() or without_kt["trafo3w"].any()):
+        return unit, why, without_kt
+
+    lookup = net["_pd2ppc_lookups"]["bus"]
+    nodes, node = np.unique(lookup[gen.bus.values[rows]], return_inverse=True)
+    count = len(nodes)
+
+    def node_of(buses):
+        # the position in nodes of each bus, -1 where no generator stands there
+        return pd.Index(nodes).get_indexer(lookup[buses])
+
+    def at_nodes(which):
+        # whether each node has a generator (of rows) of which
+        return np.bincount(node[which], minlength=count) > 0
+
+    def differ(values, which=slice(None)):
+        low, high = np.full(count, np.inf), np.full(count, -np.inf)
+        np.minimum.at(low, node[which], values[which])
+        np.maximum.at(high, node[which], values[which])
+        return low < high
+
+    # one row more than net.trafo, at no node: the transformer named that does not exist
+    missing = len(trafo)
+    named = np.full(len(rows), -1, dtype=np.int64)
+    if given.any():
+        named[given] = trafo.index.get_indexer(gen.power_station_trafo.values[rows[given]].astype(np.int64))
+        named[given & (named < 0)] = missing
+    lv_node = node_of(trafo.lv_bus.values)
+    joined = np.append(np.where(trafo.in_service.values.astype(bool), lv_node, -1), -1)
+    switch = net.switch[(net.switch.et.values == "t") & ~net.switch.closed.values.astype(bool)]
+    if len(switch):
+        opened = trafo.index.get_indexer(switch.element.values)
+        joined[opened[trafo.lv_bus.values[opened] == switch.bus.values]] = -1
+
+    marked = without_kt["trafo"]
+    by_name = at_nodes(given)
+    alone = np.flatnonzero(marked & (joined[:-1] >= 0))
+    alone = alone[~by_name[joined[alone]]]
+    several_marked = np.bincount(joined[alone], minlength=count) > 1
+    trafo_at = np.full(count, -1, dtype=np.int64)
+    trafo_at[joined[alone]] = alone
+    trafo_at[node[given]] = named[given]
+
+    away = given & (joined[named] != node)
+    named_away = np.zeros(missing + 1, dtype=bool)
+    named_away[named[away]] = True
+    vn_kv, pg_percent, cos_phi = (gen[c].values[rows].astype(float) for c in ("vn_kv", "pg_percent", "cos_phi"))
+    factors = net["_options"]["case"] == "max"  # in the minimum case K_S and K_SO are 1, whatever their data
+    reasons = np.select(
+        [trafo_at < 0,
+         by_name & differ(named, given),
+         several_marked,
+         at_nodes(away),
+         named_away[trafo_at],
+         differ(vn_kv),
+         differ(np.nan_to_num(pg_percent)) & factors,
+         at_nodes(np.isnan(cos_phi)) & factors],
+        ["",
+         "the generators of the bus name different transformers",
+         "marked power_station_unit at one bus, and no generator names one of them",
+         "it does not exist, is out of service or is not joined to the generator's bus at its low-voltage side",
+         "a generator at another bus names it",
+         "its generators have different vn_kv",
+         "its generators have different pg_percent",
+         "a generator has no cos_phi"], "").astype(object)
+    for at in np.flatnonzero(reasons != ""):
+        names = np.unique(gen.power_station_trafo.values[rows[given & (node == at)]].astype(np.int64)) if by_name[at] \
+            else trafo.index[alone[joined[alone] == at]]
+        reasons[at] = "trafo %s: %s" % (", ".join(str(name) for name in names), reasons[at])
+    trafo_at[reasons != ""] = -1
+    unit[rows] = trafo_at[node]
+    why[rows] = reasons[node]
+
+    # K_T corrects the marked transformers of these generators that are in no unit
+    named_rows = np.zeros(missing + 1, dtype=bool)
+    named_rows[named[given]] = True
+    in_unit = np.zeros(missing, dtype=bool)
+    in_unit[trafo_at[trafo_at >= 0]] = True
+    corrected = {"trafo": (marked & ~in_unit & ((lv_node >= 0) | named_rows[:-1]), (lv_node,))}
+    if len(net.trafo3w):
+        sides = tuple(node_of(net.trafo3w[side].values) for side in ("mv_bus", "lv_bus"))
+        corrected["trafo3w"] = (without_kt["trafo3w"] & ((sides[0] >= 0) | (sides[1] >= 0)), sides)
+    for table, (apart, sides) in corrected.items():
+        without_kt[table] = without_kt[table] & ~apart
+        # named where the reason of the node does not say it: beside a unit, or with three windings
+        for k in np.flatnonzero(apart & net[table].in_service.values.astype(bool)):
+            for at in {side[k] for side in sides if side[k] >= 0}:
+                if table == "trafo3w" or trafo_at[at] >= 0:
+                    here = rows[node == at]
+                    why[here] = [(w + "; " if w else "") + "%s %s is marked power_station_unit too and is %s" % (
+                        table, net[table].index[k],
+                        "of no unit" if table == "trafo" else "no unit transformer: it has three windings")
+                        for w in why[here]]
+    without_kt["trafo"] = without_kt["trafo"] | in_unit
+    return unit, why, without_kt
+
+
+def _transformer_correction_factor(without_kt, vk, vkr, sn, cmax, case):
     """
     2W-Transformer impedance correction factor in short circuit calculations,
     based on the IEC 60909-0:2016 standard.
 
     Parameters:
-        trafo_df: the transformer dataframe
+        without_kt: whether K_T does not correct each transformer (_power_station_units)
         vk: transformer short-circuit voltage, percent
         vkr: real-part of transformer short-circuit voltage, percent
         sn: transformer rating, kVA
@@ -1585,18 +1712,13 @@ def _transformer_correction_factor(trafo_df, vk, vkr, sn, cmax, case):
     # The transformer correction factor shall only be applied in the max case according to
     # norm IEC 60909-0:2016 section 6.3.3
     if case != "max":
-        return np.ones(len(trafo_df))
-
-    if "power_station_unit" in trafo_df.columns:
-        power_station_unit = trafo_df.power_station_unit.fillna(False).values.astype(bool)
-    else:
-        power_station_unit = np.zeros(len(trafo_df)).astype(bool)
+        return np.ones(len(without_kt))
 
     zt = vk / 100 / sn
     rt = vkr / 100 / sn
     xt = np.sqrt(zt ** 2 - rt ** 2)
     kt = 0.95 * cmax / (1 + .6 * xt * sn)
-    return np.where(~power_station_unit, kt, 1)
+    return np.where(without_kt, 1, kt)
 
 
 def _generator_correction_factor(gen, vn_net, cmax, case):
@@ -1665,7 +1787,8 @@ def _trafo_df_from_trafo3w(net: pandapowerNet, sequence: int = 1) -> dict:
             raise NotImplementedError(
                 "0 seq impedance calculation only implemented for short-circuit calculation!")
         case = net._options.get("case", 'max')
-        _calculate_sc_voltages_of_equivalent_transformers_zero_sequence(t3, trafo2, case=case)
+        _calculate_sc_voltages_of_equivalent_transformers_zero_sequence(
+            t3, trafo2, case=case, without_kt=_power_station_units(net)[2]["trafo3w"])
     else:
         raise UserWarning("Unsupported sequence for trafo3w convertion")
     _calculate_3w_tap_changers(t3, trafo2, sides)
@@ -1729,7 +1852,7 @@ def _calculate_sc_voltages_of_equivalent_transformers(
     vkr_2w_delta = z_br_to_bus_vector(vkr_3w, sn)
     if mode == "sc":
         case = net._options.get("case", 'max')
-        kt = _transformer_correction_factor(t3, vk_3w, vkr_3w, sn, 1.1, case)
+        kt = _transformer_correction_factor(_power_station_units(net)[2]["trafo3w"], vk_3w, vkr_3w, sn, 1.1, case)
         vk_2w_delta *= kt
         vkr_2w_delta *= kt
     vki_2w_delta = np.sqrt(vk_2w_delta ** 2 - vkr_2w_delta ** 2)
@@ -1743,7 +1866,7 @@ def _calculate_sc_voltages_of_equivalent_transformers(
     t2["sn_mva"] = {"hv": sn[0, :], "mv": sn[1, :], "lv": sn[2, :]}
 
 
-def _calculate_sc_voltages_of_equivalent_transformers_zero_sequence(t3, t2, case):
+def _calculate_sc_voltages_of_equivalent_transformers_zero_sequence(t3, t2, case, without_kt):
     vk_3w = np.stack([t3.vk_hv_percent.values, t3.vk_mv_percent.values, t3.vk_lv_percent.values])
     vkr_3w = np.stack([t3.vkr_hv_percent.values, t3.vkr_mv_percent.values, t3.vkr_lv_percent.values])
     # an absent zero-sequence column is NaN: a trafo3w without an earthed winding needs none
@@ -1755,7 +1878,7 @@ def _calculate_sc_voltages_of_equivalent_transformers_zero_sequence(t3, t2, case
     vkr0_2w_delta = z_br_to_bus_vector(vkr0_3w, sn)
 
     # Only for "sc", calculated with positive sequence value
-    kt = _transformer_correction_factor(t3, vk_3w, vkr_3w, sn, 1.1, case)
+    kt = _transformer_correction_factor(without_kt, vk_3w, vkr_3w, sn, 1.1, case)
     vk0_2w_delta *= kt
     vkr0_2w_delta *= kt
 

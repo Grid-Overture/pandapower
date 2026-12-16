@@ -44,6 +44,7 @@ from pandapower.build_branch import (
     _calc_tap_from_dataframe,
     _transformer_correction_factor,
     _generator_correction_factor,
+    _power_station_units,
     _calc_nominal_ratio_from_dataframe,
     get_trafo_values,
     _trafo_df_from_trafo3w,
@@ -163,6 +164,9 @@ def _add_trafo_sc_impedance_zero(net, ppc, trafo_df=None, k_st=None):
     trafo_df["_ppc_idx"] = range(f, t)
     trafo_df["k_st"] = k_st[trafo_df["_ppc_idx"].values].real
     trafo_df = _with_zero_sequence_columns(net, trafo_df, "trafo")
+    if mode == "sc":
+        # the transformers K_T does not correct, as in the positive sequence
+        trafo_df = trafo_df.assign(power_station_unit=_power_station_units(net)[2]["trafo"])
 
     hv_bus = get_trafo_values(trafo_df, "hv_bus").astype(np.int64)
     lv_bus = get_trafo_values(trafo_df, "lv_bus").astype(np.int64)
@@ -307,7 +311,7 @@ def _add_trafo_sc_impedance_zero(net, ppc, trafo_df=None, k_st=None):
         if mode == "sc":  # or trafo_model == "pi":
             cmax = net._ppc["bus"][lv_buses_ppc, C_MAX]
             case = net._options["case"]
-            kt = _transformer_correction_factor(trafos, vk_percent, vkr_percent, sn_trafo_mva, cmax, case)
+            kt = _transformer_correction_factor(power_station_unit, vk_percent, vkr_percent, sn_trafo_mva, cmax, case)
             z0_k *= kt
 
             # different formula must be applied for power station unit transformers:

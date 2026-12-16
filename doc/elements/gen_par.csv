@@ -18,7 +18,7 @@ xdss_pu***;float;:math:`>` 0;subtransient generator reactance in per unit
 rdss_ohm***;float;:math:`>` 0;subtransient generator resistence in ohm
 cos_phi***;float;:math:`\leq` 1;rated generator cosine phi
 in_service*;boolean;True / False;specifies if the generator is in service
-power_station_trafo***;integer;:math:`\geq` 0;index of the power station trafo (short-circuit relevant)
+power_station_trafo***;integer;:math:`\geq` 0;index of the unit transformer of the generator's power station unit (short-circuit relevant). The generator has to be at its low-voltage bus
 earthed***;boolean;True / False;whether the star point is earthed (zero sequence of the short circuit), not earthed where not given
 r0_ohm***;float;:math:`\geq` 0;zero sequence resistance of an earthed generator in ohm, corrected by K_G
 x0_ohm***;float;;zero sequence reactance of an earthed generator in ohm, corrected by K_G

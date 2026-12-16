@@ -12,12 +12,12 @@ from pandapower.pd2ppc_zero import _earthed, _neutral_per_winding, _ohm, _trafo3
     ZIGZAG
 from pandapower.auxiliary import _add_auxiliary_elements, _sum_by_group
 from pandapower.build_branch import get_trafo_values, _transformer_correction_factor, _generator_correction_factor, \
-    _calculate_sc_voltages_of_equivalent_transformers_zero_sequence, ZERO_SEQUENCE_COLUMNS
+    _power_station_units, _calculate_sc_voltages_of_equivalent_transformers_zero_sequence, ZERO_SEQUENCE_COLUMNS
 from pandapower.build_bus import _add_admittance_at_fc, _keep_sc_admittance
 from pandapower.pypower.idx_bus import GS, BS, BASE_KV, BUS_TYPE, NONE
 from pandapower.pypower.idx_brch import BR_X, BR_R, T_BUS, F_BUS, BR_STATUS
 from pandapower.pypower.idx_bus_sc import C_MAX, K_G, K_SG, V_G, \
-    PS_TRAFO_IX, GS_P, BS_P, KAPPA, GS_GEN, BS_GEN
+    PS_TRAFO_IX, GS_P, BS_P, KAPPA, GS_GEN, BS_GEN, GS_IN, BS_IN, GS_P_IN, BS_P_IN
 from pandapower.pypower.idx_brch_sc import K_T, K_ST
 
 import logging
@@ -37,7 +37,8 @@ def _init_ppc(net):
     ppc, _ = _pd2ppc(net)
 
     # Init the required columns to nan
-    ppc["bus"][:, [K_G, K_SG, V_G, PS_TRAFO_IX, GS_P, BS_P, GS_GEN, BS_GEN]] = np.nan
+    ppc["bus"][:, [K_G, K_SG, V_G, PS_TRAFO_IX, GS_P, BS_P, GS_GEN, BS_GEN,
+                   GS_IN, BS_IN, GS_P_IN, BS_P_IN]] = np.nan
     ppc["branch"][:, [K_T, K_ST]] = np.nan
 
     # Add parameter K into ppc
@@ -52,7 +53,7 @@ def _init_ppc(net):
 
 def _check_sc_data_integrity(net):
     if not net.gen.empty:
-        for col in ("power_station_trafo", "pg_percent"):
+        for col in ("power_station_trafo", "pg_percent", "cos_phi"):
             if col not in net.gen.columns:
                 net.gen[col] = np.nan
 
@@ -231,7 +232,8 @@ def _trafo3w_zero_legs(net):
     """
     legs = {}
     with np.errstate(invalid="ignore"):
-        _calculate_sc_voltages_of_equivalent_transformers_zero_sequence(net.trafo3w, legs, net._options["case"])
+        _calculate_sc_voltages_of_equivalent_transformers_zero_sequence(
+            net.trafo3w, legs, net._options["case"], _power_station_units(net)[2]["trafo3w"])
     return np.array([legs["vk0_percent"][side] == 0 for side in ("hv", "mv", "lv")])
 
 
@@ -260,7 +262,8 @@ def _add_kt(net, ppc):
         trafo_df = net["trafo"]
         cmax = ppc["bus"][bus_lookup[get_trafo_values(trafo_df, "lv_bus")], C_MAX]
         case = net._options["case"] if net._options.get("mode", "") == "sc" else None
-        kt = _transformer_correction_factor(trafo_df, trafo_df.vk_percent, trafo_df.vkr_percent, trafo_df.sn_mva, cmax, case)
+        without_kt = _power_station_units(net)[2]["trafo"]
+        kt = _transformer_correction_factor(without_kt, trafo_df.vk_percent, trafo_df.vkr_percent, trafo_df.sn_mva, cmax, case)
         branch[f:t, K_T] = kt
 
 
@@ -337,6 +340,33 @@ def _add_sgen_sc_z(net, ppc):
         _add_admittance_at_fc(ppc, sgen_buses_ppc, y_g_pu)
 
 
+def _power_station_notes(net, unit, why, no_kg):
+    """
+    For each row of net.gen a text, "" where there is nothing to say, and a warning with them: the generators of a
+    power station unit corrected with the factor of the equivalent generator, those whose marked transformer forms no
+    unit with them (why, of _power_station_units) and those without K_G (no_kg).
+    """
+    notes = why.copy()
+    refused = (why != "") & (unit < 0)
+    notes[refused] = ["no power station unit, K_G and K_T apart: %s" % text for text in why[refused]]
+    if net._options["case"] == "max":
+        rows = np.flatnonzero(unit >= 0)
+        rows = rows[np.argsort(unit[rows], kind="stable")]
+        for of_unit in np.split(rows, np.flatnonzero(np.diff(unit[rows])) + 1):
+            if len(of_unit) > 1:
+                names = ", ".join(str(name) for name in np.sort(net.gen.index.values[of_unit]))
+                notes[of_unit] = ["power station unit of trafo %s: factor of the equivalent generator of gen %s (not a "
+                                  "rule of IEC 60909-0)%s" % (net.trafo.index[unit[of_unit[0]]], names,
+                                                              "; " + text if text else "") for text in why[of_unit]]
+        notes[no_kg] = [(text + "; " if text else "") + "not corrected, its K_G needs cos_phi" for text in notes[no_kg]]
+    said = list(dict.fromkeys("gen %s: %s" % (name, text) for name, text in zip(net.gen.index, notes) if text))
+    if said:
+        more = len(said) - NAMED_ELEMENTS
+        logger.warning("correction factors of the generators: %s%s" % (
+            " | ".join(said[:NAMED_ELEMENTS]), " and %d more" % more if more > 0 else ""))
+    return notes
+
+
 def _add_gen_sc_z_kg_ks(net, ppc):
     gen = net["gen"][net._is_elements_final["gen"]]
     if len(gen) == 0:
@@ -349,9 +379,6 @@ def _add_gen_sc_z_kg_ks(net, ppc):
     sn_gen = gen.sn_mva.values
     rdss_ohm = gen.rdss_ohm.values
     xdss_pu = gen.xdss_pu.values
-
-    # Set to zero to avoid nan
-    pg_percent = np.nan_to_num(gen.pg_percent.values)
     vn_net = net.bus.loc[gen_buses, "vn_kv"].values
 
     # todo: division by net.sn_mva is correct but why does it cause tests to fail????
@@ -365,18 +392,36 @@ def _add_gen_sc_z_kg_ks(net, ppc):
     # if the terminal voltage of the generator is permanently different from the nominal voltage of the generator, it may be
     # reqired to have a correction for U_{rG} as below (compare to equation 18) when calculating maximum SC current:
     kg = _generator_correction_factor(gen, vn_net, cmax, net._options["case"])
-    # K_G is a bus column: it marks the generator buses, and K_S or K_SO replace it on the generator bus of a power
-    # station unit, where it is used only for faults inside the unit
-    ppc["bus"][gen_buses_ppc, K_G] = kg
+    unit, why, _ = _power_station_units(net)
+    no_kg = np.zeros(len(net.gen), dtype=bool)
+    no_kg[net._is_elements_final["gen"]] = ~np.isfinite(kg)
+    ppc["gen_notes"] = _power_station_notes(net, unit, why, no_kg)
+    unit = unit[net._is_elements_final["gen"]]
+    ps_gen_mask = unit >= 0
+    # a generator whose K_G cannot be calculated (e.g. cos_phi missing) is not corrected
+    kg = np.where(np.isfinite(kg), kg, 1.)
+    # K_S or K_SO of each generator's power station unit, 1 outside them; inside a unit kg is the generator's own
+    # K_G,S or K_G,SO
+    ks = np.ones(len(gen))
+    if np.any(ps_gen_mask):
+        ks[ps_gen_mask], kg[ps_gen_mask] = _power_station_factors(net, gen[ps_gen_mask], unit[ps_gen_mask],
+                                                                  cmax[ps_gen_mask])
+        # K_SG and K_ST mark the units, also where they are 1 (the minimum case): a fault at their generator bus is
+        # solved on its own (_create_k_updated_ppci). All the generators of a unit have one K_S and one V_G
+        ppc["bus"][gen_buses_ppc[ps_gen_mask], K_SG] = ks[ps_gen_mask]
+        f, _ = net["_pd2ppc_lookups"]["branch"]["trafo"]
+        ppc["branch"][f + unit[ps_gen_mask], K_ST] = ks[ps_gen_mask]
     ppc["bus"][gen_buses_ppc, V_G] = vn_gen
+    # nothing is calculated with the K_G of a bus: with several generators there it is one of theirs
+    ppc["bus"][gen_buses_ppc, K_G] = kg
 
     # each generator gets its own K_G (Z_GK = K_G * Z_G, IEC 60909-0:2016 equation 17), also with several generators on
-    # one bus; the generators on the bus of a power station unit are corrected later by K_S or K_SO of the unit, and a
-    # generator whose K_G cannot be calculated (e.g. cos_phi missing) is not corrected
-    unit_buses_ppc = gen_buses_ppc[~gen.power_station_trafo.isnull().values]
-    kg_gen = np.where(np.isin(gen_buses_ppc, unit_buses_ppc) | ~np.isfinite(kg), 1., kg)
+    # one bus; those of a power station unit are corrected later, by K_S or K_SO of the unit
+    kg_gen = np.where(ps_gen_mask, 1., kg)
     y_gen_pu = 1 / (z_gen_pu * kg_gen)
-    _keep_sc_admittance(ppc, "gen", gen.index, y_gen_pu)
+    # in a fault at its bus, a generator of a unit has its own K_G,S or K_G,SO, and K_S or K_SO in a fault to earth
+    own = ks if net._options["fault"] in ("1ph", "2ph-e") else np.where(ps_gen_mask, kg, 1.)
+    _keep_sc_admittance(ppc, "gen", gen.index, y_gen_pu / own)
 
     # this includes the Z_G from equation 21 by adding g and b to the ppc bus table
     buses, gs, bs = _sum_by_group(gen_buses_ppc, y_gen_pu.real, y_gen_pu.imag)
@@ -407,76 +452,78 @@ def _add_gen_sc_z_kg_ks(net, ppc):
     ppc["bus"][buses, GS_P] = gen_gs_p
     ppc["bus"][buses, BS_P] = gen_bs_p
 
-    # Calculate K_S on power station configuration
-    if np.any(~gen.power_station_trafo.isnull().values):
-        f, _ = net["_pd2ppc_lookups"]["branch"]["trafo"]
-
-        # If power station units defined with index in gen, no topological search needed
-        ps_gen_mask = ~gen.power_station_trafo.isnull().values
-        ps_trafo_ix = gen.loc[ps_gen_mask, "power_station_trafo"].values.astype(np.int64)
-        ps_trafo = net.trafo.loc[ps_trafo_ix, :]
-        _ps_trafo_real_ix =\
-            pd.Series(index=net.trafo.index.values,
-                      data=np.arange(net.trafo.shape[0])).loc[ps_trafo_ix].values
-        ps_trafo_ppc_ix = f + _ps_trafo_real_ix
-        ps_trafo_oltc_mask = ps_trafo["oltc"].values.astype(bool)
-        ps_gen_buses_ppc = bus_lookup[gen.loc[ps_gen_mask, "bus"]]
-        if net._options["case"] != "max":
-            # "use KS = 1", "use KSO = 1" (IEC 60909-0:2016, 6.7.1 and 6.7.2), and K_G is 1 already. They are written,
-            # not left NaN: they mark the units, whose generator bus is solved on its own (_create_k_updated_ppci)
-            ppc["bus"][ps_gen_buses_ppc, K_SG] = 1.
-            ppc["branch"][ps_trafo_ppc_ix, K_ST] = 1.
-            return
-        ps_cmax = ppc["bus"][ps_gen_buses_ppc, C_MAX]
-
-        v_trafo_hv, v_trafo_lv = ps_trafo["vn_hv_kv"].values, ps_trafo["vn_lv_kv"].values
-        v_q = net.bus.loc[ps_trafo["hv_bus"].values, "vn_kv"].values
-        sn_trafo_mva = ps_trafo["sn_mva"].values
-        Z_t = ps_trafo["vk_percent"].values / 100 * np.square(v_trafo_hv) / sn_trafo_mva
-        R_t = ps_trafo["vkr_percent"].values / 100 * np.square(v_trafo_hv) / sn_trafo_mva
-        X_t = np.sqrt(np.square(Z_t) - np.square(R_t))
-        x_t = X_t / (np.square(v_trafo_hv) / sn_trafo_mva)
-        p_t = ps_trafo["pt_percent"].values / 100
-
-        if np.any(np.isnan(p_t)):
-            # TODO: Check if tap is always on HV side
-            p_t[np.isnan(p_t)] =\
-                 -(ps_trafo["tap_step_percent"].values *
-                   (ps_trafo["tap_max"].values - ps_trafo["tap_neutral"].values))[np.isnan(p_t)] / 100
-            p_t[np.isnan(p_t)] = 0.0
-
-        # Avoid warning by slight zero crossing caused
-        sin_phi_gen = np.sqrt(np.clip(1 - gen.cos_phi.values**2, 0, None))
-        v_g = vn_gen[ps_gen_mask]
-        x_g = xdss_pu[ps_gen_mask]
-        p_g = pg_percent[ps_gen_mask] / 100
+    # a fault at the generator bus of a power station unit takes each generator with its own factor
+    at = gen_buses_ppc[ps_gen_mask]
+    for y, columns in ((y_gen_pu, (GS_IN, BS_IN)), (y_gen_p_pu, (GS_P_IN, BS_P_IN))):
+        y_in = y[ps_gen_mask] / kg[ps_gen_mask]
+        buses, gs, bs = _sum_by_group(at, y_in.real, y_in.imag)
+        ppc["bus"][buses, columns[0]] = gs
+        ppc["bus"][buses, columns[1]] = bs
 
 
-        if np.any(ps_trafo_oltc_mask):
-            # x_g here is x''_d -> ks is correct
-            # todo: if the voltage U_G is permanently higher than U_rG, then U_Gmax = U_rG*(1+p_G)
-            ks = (v_q**2/v_g**2) * (v_trafo_lv**2/v_trafo_hv**2) *\
-                ps_cmax / (1 + np.abs(x_g - x_t) * sin_phi_gen[ps_gen_mask])
-            ppc["bus"][ps_gen_buses_ppc[ps_trafo_oltc_mask], K_SG] = ks[ps_trafo_oltc_mask]
-            ppc["branch"][ps_trafo_ppc_ix[ps_trafo_oltc_mask], K_ST] = ks[ps_trafo_oltc_mask]
+def _power_station_factors(net, gen, unit, cmax):
+    """
+    The impedance correction factors of generators in power station units (IEC 60909-0:2016, 6.7, 7.2.2 and 7.2.3).
 
-            # kg for sc calculation inside power station units
-            kg = ps_cmax / (1 + x_g * sin_phi_gen[ps_gen_mask])
-            ppc["bus"][ps_gen_buses_ppc[ps_trafo_oltc_mask], K_G] = kg[ps_trafo_oltc_mask]
+    The standard gives K_S and K_SO for one generator and its transformer, and no rule for several. Several generators
+    in parallel take those of the equivalent generator: S_rG the sum of theirs, x''d that of their reactances in
+    parallel on it, and sin phi_rG the mean of theirs weighted by S_rG. In a fault at their terminals each takes its
+    own factor.
 
-        if np.any(~ps_trafo_oltc_mask):
-            # (1+-p_t) in the standard
-            # (1-p_t) is used if the highest partial short-circuit current of the power station unit at the high-voltage side of the unit transformer is searched for
-            # if the unit transformer has no off-load taps or if no such taps are permanently used -> 1-p_t = 1
-            kso = (v_q / (v_g * (1 + p_g))) * (v_trafo_lv / v_trafo_hv) * (1 - p_t) * \
-                  ps_cmax / (1 + x_g * sin_phi_gen[ps_gen_mask])
+    Parameters:
+        gen: the generators, of net.gen
+        unit: the row of net.trafo of the unit of each
+        cmax: voltage factor of the generators' buses for maximum short-circuit currents
 
-            ppc["bus"][ps_gen_buses_ppc[~ps_trafo_oltc_mask], K_SG] = kso[~ps_trafo_oltc_mask]
-            ppc["branch"][ps_trafo_ppc_ix[~ps_trafo_oltc_mask], K_ST] = kso[~ps_trafo_oltc_mask]
+    Returns:
+        ks: K_S (22) of the unit of each generator, K_SO (24) without on-load tap changer
+        kg: its own K_G,S (36), K_G,SO (41) without on-load tap changer
+    """
+    if net._options["case"] != "max":
+        # "use KS = 1", "use KSO = 1" (IEC 60909-0:2016, 6.7.1 and 6.7.2), and K_G is 1 already
+        return np.ones(len(gen)), np.ones(len(gen))
 
-            # kg for sc calculation inside power station units
-            kg = 1 / (1+p_g) * ps_cmax / (1 + x_g * sin_phi_gen[ps_gen_mask])
-            ppc["bus"][ps_gen_buses_ppc[~ps_trafo_oltc_mask], K_G] = kg[~ps_trafo_oltc_mask]
+    ps_trafo = net.trafo.iloc[unit]
+    oltc = ps_trafo["oltc"].values.astype(bool)
+    v_trafo_hv, v_trafo_lv = ps_trafo["vn_hv_kv"].values, ps_trafo["vn_lv_kv"].values
+    v_q = net.bus.loc[ps_trafo["hv_bus"].values, "vn_kv"].values
+    sn_trafo_mva = ps_trafo["sn_mva"].values
+    Z_t = ps_trafo["vk_percent"].values / 100 * np.square(v_trafo_hv) / sn_trafo_mva
+    R_t = ps_trafo["vkr_percent"].values / 100 * np.square(v_trafo_hv) / sn_trafo_mva
+    X_t = np.sqrt(np.square(Z_t) - np.square(R_t))
+    x_t = X_t / (np.square(v_trafo_hv) / sn_trafo_mva)
+    p_t = ps_trafo["pt_percent"].values / 100
+
+    if np.any(np.isnan(p_t)):
+        # TODO: Check if tap is always on HV side
+        p_t[np.isnan(p_t)] =\
+             -(ps_trafo["tap_step_percent"].values *
+               (ps_trafo["tap_max"].values - ps_trafo["tap_neutral"].values))[np.isnan(p_t)] / 100
+        p_t[np.isnan(p_t)] = 0.0
+
+    v_g, sn_gen, x_g = gen.vn_kv.values, gen.sn_mva.values, gen.xdss_pu.values
+    p_g = np.nan_to_num(gen.pg_percent.values) / 100
+    # Avoid warning by slight zero crossing caused
+    sin_phi = np.sqrt(np.clip(1 - gen.cos_phi.values**2, 0, None))
+
+    # the equivalent generator of each unit: its generator's own data where it has one
+    _, of_unit, count = np.unique(unit, return_inverse=True, return_counts=True)
+    several = count[of_unit] > 1
+    sn_eq = np.bincount(of_unit, sn_gen)
+    x_eq = np.where(several, (sn_eq / np.bincount(of_unit, sn_gen / x_g))[of_unit], x_g)
+    sin_phi_eq = np.where(several, (np.bincount(of_unit, sn_gen * sin_phi) / sn_eq)[of_unit], sin_phi)
+
+    # x_eq is x''_d, related to the generator's rated impedance, and x_t to the transformer's -> ks is correct
+    # todo: if the voltage U_G is permanently higher than U_rG, then U_Gmax = U_rG*(1+p_G)
+    ks = (v_q**2/v_g**2) * (v_trafo_lv**2/v_trafo_hv**2) * cmax / (1 + np.abs(x_eq - x_t) * sin_phi_eq)
+    # (1+-p_t) in the standard
+    # (1-p_t) is used if the highest partial short-circuit current of the power station unit at the high-voltage side of the unit transformer is searched for
+    # if the unit transformer has no off-load taps or if no such taps are permanently used -> 1-p_t = 1
+    kso = (v_q / (v_g * (1 + p_g))) * (v_trafo_lv / v_trafo_hv) * (1 - p_t) * cmax / (1 + x_eq * sin_phi_eq)
+    # for a fault inside the unit
+    kg_s = cmax / (1 + x_g * sin_phi)
+    kg_so = 1 / (1+p_g) * cmax / (1 + x_g * sin_phi)
+    return np.where(oltc, ks, kso), np.where(oltc, kg_s, kg_so)
 
 
 def _create_k_updated_ppci(net, ppci_orig, ppci_bus, zero_sequence=False):
@@ -512,10 +559,10 @@ def _create_k_updated_ppci(net, ppci_orig, ppci_bus, zero_sequence=False):
             ppci_gen = deepcopy(ppci)
             if not np.isfinite(ppci_gen["bus"][bus, K_SG]):
                 raise UserWarning("Parameter error of K SG")
-            # Correct ps gen bus
-            ppci_gen["bus"][bus, [GS_P, BS_P]] /= (ppci_gen["bus"][bus, K_G] / ppci_gen["bus"][bus, K_SG])
-            ppci_gen["bus"][bus, [GS, BS]] += (1 / (ppci_gen["bus"][bus, K_G]) - 1 / (ppci_gen["bus"][bus, K_SG])) * \
-                                              ppci_gen["bus"][bus, [GS_GEN, BS_GEN]]
+            # Correct ps gen bus: its generators with their own K_G,S or K_G,SO instead of the unit's factor
+            ppci_gen["bus"][bus, [GS_P, BS_P]] = ppci_gen["bus"][bus, [GS_P_IN, BS_P_IN]]
+            ppci_gen["bus"][bus, [GS, BS]] += ppci_gen["bus"][bus, [GS_IN, BS_IN]] - \
+                ppci_gen["bus"][bus, [GS_GEN, BS_GEN]] / ppci_gen["bus"][bus, K_SG]
 
             # Correct ps transfomer
             trafo_ix = ppci_gen["bus"][bus, PS_TRAFO_IX].astype(np.int64)

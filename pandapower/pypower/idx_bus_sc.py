@@ -56,4 +56,11 @@ BS_C = start + 35
 # impedance.LINE_CAPACITANCE), in the zero-sequence ppc
 EARTH_PATH = start + 36
 
-bus_cols_sc = 37
+# the generators of a power station unit in a fault at its generator bus, each corrected with its own K_G,S or
+# K_G,SO: what GS, BS and GS_P, BS_P hold of them there
+GS_IN = start + 37
+BS_IN = start + 38
+GS_P_IN = start + 39
+BS_P_IN = start + 40
+
+bus_cols_sc = 41

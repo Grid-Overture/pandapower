@@ -1,3 +1,4 @@
 **Parameter**;**Datatype**;**Explanation**
 ikss_a_ka, ikss_b_ka, ikss_c_ka, ikss0_ka, ikss1_ka, ikss2_ka;float;initial SC current from the bus into the generator, for the fault at its bus, per phase and per sequence (sequence_results) [kA]
 ikss_a_degree ... ikss2_degree;float;its angle, from c Un / sqrt(3) of phase a at the fault: about 180 degrees from its contribution (sequence_results) [degree]
+note;string;what the correction factors of the generator are where they are not a rule of the standard or the data do not give them: the factor of the equivalent generator, a transformer named or marked that forms no unit, or no K_G without cos_phi. Empty otherwise (sequence_results)
