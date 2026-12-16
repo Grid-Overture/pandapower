@@ -28,6 +28,9 @@ Change Log
 - [FIXED] short circuit: a line, impedance or trafo that carries nothing in a fault to earth (out of service, with both ends dead, behind its own open switch, or a trafo or impedance with a bus out of service) needs no zero-sequence data, whichever end is energized, and no longer raises where the column is absent from the table
 - [FIXED] short circuit: ``mag0_percent`` of 0 and ``si0_hv_partial`` of 0 or 1 no longer raise in a fault to earth; they are computed as the T model with a leg of no impedance, and where they leave an earthed winding with no impedance to earth the faults to earth are not computed (NaN) and the ``note`` names the trafo and the columns
 - [FIXED] short circuit: ``branch_results=True`` no longer raises where the only switches are closed bus-bus switches with ``z_ohm`` of 0; their ``ikss_ka`` is NaN
+- [FIXED] short circuit: kappa method C (``ip_ka``, ``ith_ka``) keeps the external grids, motors, asynchronous ``sgen`` and wards at a generator's bus, and takes the reactance of an element without resistance to the equivalent frequency (IEC 60909-0:2001, 4.3.1.2 c)
+- [FIXED] short circuit: kappa method C takes each element of a bus to the equivalent frequency on its own, not their sum, which gave another kappa where elements of different R/X share a bus
+- [FIXED] short circuit: ``ith_ka`` keeps its d.c. component with kappa above 1.99; m was set to 0 there, and tends to 2 (IEC 60909-0:2001, annex A)
 
 [3.5.6] - 2026-10-07
 -------------------------------

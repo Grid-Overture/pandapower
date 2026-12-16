@@ -56,7 +56,9 @@ Method A is only suited for estimated manual calculations with low accuracy and 
 
 **Method C: Equivalent frequency**
 
-For method C, the same formula for :math:`\kappa` is used as for radial grids. The R/X value that is inserter is however not the 
+For method C, the same formula for :math:`\kappa` is used as for radial grids. The R/X value that is inserted is however not the
+one of :math:`Z_k`, but :math:`R_c/X_c \cdot f_c/f` of the impedance :math:`Z_c` at the fault location with every reactance taken to
+:math:`f_c` = 20 Hz (24 Hz in a 60 Hz network) and the fictitious resistance :math:`R_{Gf}` for the generators.
 
 
 **Method B: R/X Ratio at short-circuit location**

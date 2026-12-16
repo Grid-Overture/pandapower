@@ -47,4 +47,9 @@ IKSS_SEQ2            = start + 31
 PHI_IKSS_SEQ2_DEGREE = start + 32
 SC_NOTE              = start + 33
 
-bus_cols_sc = 34
+# kappa method C: the admittance to earth at the equivalent frequency fc of the bus's elements other
+# than generators (theirs is GS_P, BS_P at the network frequency)
+GS_C = start + 34
+BS_C = start + 35
+
+bus_cols_sc = 36
