@@ -12,7 +12,7 @@ from scipy.sparse.csgraph import connected_components
 from scipy.sparse.linalg import inv as inv_sparse
 from scipy.linalg import inv
 
-from pandapower.pypower.idx_bus_sc import R_EQUIV, X_EQUIV
+from pandapower.pypower.idx_bus_sc import R_EQUIV, X_EQUIV, EARTH_PATH
 from pandapower.pypower.idx_bus import BASE_KV, GS, BS
 from pandapower.pypower.idx_brch import F_BUS, T_BUS, BR_R, BR_X, BR_G, BR_B, BR_G_ASYM, BR_B_ASYM, BR_STATUS, TAP
 from pandapower.auxiliary import _clean_up
@@ -23,6 +23,9 @@ OPEN_BRANCH = 1e19
 # a connected part of the zero-sequence network whose admittance to earth is at most this share of
 # its largest admittance has no path to earth: its own rounding
 UNEARTHED_SHARE = 1e-9
+# EARTH_PATH: what earths a connected part of the zero-sequence network (results.EARTH_PATHS)
+EQUIPMENT = 1  # an admittance to earth other than the lines' capacitance
+LINE_CAPACITANCE = 2  # the lines' capacitance (c0_nf_per_km) alone
 
 try:
     from pandapower.pf.makeYbus_numba import makeYbus
@@ -50,6 +53,9 @@ def _calc_rx(net, ppci, bus_idx):
     if unearthed is not None:
         # a zero-sequence part with no path to earth: Z(0) infinite (_calc_ybus_zero)
         z_equiv = np.where(unearthed[bus_idx], np.inf, z_equiv)
+    earth_path = ppci["internal"].get("earth_path")
+    if earth_path is not None:
+        ppci["bus"][bus_idx, EARTH_PATH] = earth_path[bus_idx]
     ppci["bus"][bus_idx, R_EQUIV] = z_equiv.real
     ppci["bus"][bus_idx, X_EQUIV] = z_equiv.imag
 
@@ -63,7 +69,7 @@ def _calc_ybus(ppci):
     ppci["internal"]["Ybus"] = Ybus
 
 
-def _calc_ybus_zero(ppci):
+def _calc_ybus_zero(net, ppci):
     """
     The zero-sequence admittance matrices. Yf and Yt are those of the network as built, for the
     branch currents. Ybus, the one solved, leaves out the branches pandapower writes as open (an
@@ -73,6 +79,9 @@ def _calc_ybus_zero(ppci):
     part, and leave its matrix singular in floating point. A connected part with no admittance to
     earth then has no zero-sequence path to earth (Z(0) infinite, internal "unearthed"); an
     admittance to earth of 1 pu at its buses keeps Ybus solvable, and no fault there uses it.
+
+    With sequence_results, internal "earth_path" tells whether the part of each bus keeps an admittance
+    to earth without the lines' capacitance.
     """
     _calc_ybus(ppci)
     bus, branch, base = ppci["bus"].copy(), ppci["branch"].copy(), ppci["baseMVA"]
@@ -90,11 +99,26 @@ def _calc_ybus_zero(ppci):
     Ybus, _, _ = makeYbus(base, bus, branch)
 
     unearthed = _unearthed(Ybus, bus, branch, base)
+    if net["_options"]["sequence_results"]:
+        # the network as built: the open branches' admittances to earth still on them
+        without = ppci["branch"].copy()
+        without[_line_rows(net, ppci), BR_B] = 0
+        ppci["internal"]["earth_path"] = np.where(_unearthed(Ybus, ppci["bus"], without, base),
+                                                  LINE_CAPACITANCE, EQUIPMENT)
     if np.any(unearthed):
         bus[unearthed, GS] += base
         Ybus, _, _ = makeYbus(base, bus, branch)
     ppci["internal"]["Ybus"] = Ybus
     ppci["internal"]["unearthed"] = unearthed
+
+
+def _line_rows(net, ppci):
+    """Which internal branch rows are lines."""
+    branch_is = np.asarray(ppci["internal"]["branch_is"], dtype=bool)
+    lines = np.zeros(len(branch_is), dtype=bool)
+    f, t = net._pd2ppc_lookups["branch"].get("line", (0, 0))
+    lines[f:t] = True
+    return lines[branch_is]
 
 
 def _unearthed(Ybus, bus, branch, base):

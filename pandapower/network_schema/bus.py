@@ -103,6 +103,11 @@ res_bus_sc_schema = pa.DataFrameSchema(
             description="why the fault is not computed at the bus or solved otherwise, empty if neither; "
                         "with sequence_results"
         ),
+        "earth_path": pa.Column(
+            pd.StringDtype, nullable=True, required=False,
+            description="what earths the part of the zero-sequence network the bus is in, faults to earth only: "
+                        "equipment, line capacitance or none; with sequence_results"
+        ),
     },
     strict=False,
 )

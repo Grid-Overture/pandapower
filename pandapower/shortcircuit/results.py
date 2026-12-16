@@ -10,12 +10,13 @@ from pandapower.pypower.idx_brch_sc import IKSS_F, IKSS_T, IP_F, IP_T, ITH_F, IT
     VKSS_MAGN_F, VKSS_MAGN_T, VKSS_ANGLE_F, VKSS_ANGLE_T, IKSS_ANGLE_F, IKSS_ANGLE_T
 from pandapower.pypower.idx_bus_sc import IKSS1, IP, ITH, IKSS2, R_EQUIV_OHM, X_EQUIV_OHM, SKSS, IKSS_SEQ0, \
     PHI_IKSS_SEQ0_DEGREE, IKSS_SEQ1, PHI_IKSS_SEQ1_DEGREE, IKSS_SEQ2, PHI_IKSS_SEQ2_DEGREE, SC_NOTE, R_EQUIV, \
-    X_EQUIV, K_G, K_SG
+    X_EQUIV, K_G, K_SG, EARTH_PATH
 from pandapower.pypower.idx_bus import BUS_TYPE, BASE_KV, NONE
 from pandapower.results_branch import _copy_switch_results_from_branches
 from pandapower.results import BRANCH_RESULTS_KEYS
 from pandapower.shortcircuit.currents import _phase_currents, NO_EARTH_PATH, SOLVED_AS_2PH, ZERO_UNSOLVED, \
     IMPEDANCES_CANCEL, ZERO_DATA, ZERO_NOT_HELD, _switch_ends
+from pandapower.shortcircuit.impedance import EQUIPMENT, LINE_CAPACITANCE
 
 # res_bus_sc.note of each SC_NOTE
 SC_NOTES = {
@@ -26,6 +27,8 @@ SC_NOTES = {
     ZERO_DATA: "zero-sequence data missing or zero",
     ZERO_NOT_HELD: "zero sequence not held",
 }
+# res_bus_sc.earth_path of each EARTH_PATH; "none" where the note says there is no path to earth
+EARTH_PATHS = {EQUIPMENT: "equipment", LINE_CAPACITANCE: "line capacitance"}
 
 
 def _copy_result_to_ppci_orig(ppci_orig, ppci, ppci_bus, calc_options):
@@ -130,15 +133,15 @@ def _get_bus_results(net, ppc, ppc_0, bus):
     net.res_bus_sc.loc[net.res_bus_sc["xk_ohm"] / baseZ > 1e9, "xk_ohm"] = np.inf
 
     if net._options.get("sequence_results", False):
-        _get_bus_sequence_results(net, ppc, ppc_index)
+        _get_bus_sequence_results(net, ppc, ppc_0, ppc_index)
 
     net.res_bus_sc = net.res_bus_sc.loc[bus, :]
 
 
-def _get_bus_sequence_results(net, ppc, ppc_index):
+def _get_bus_sequence_results(net, ppc, ppc_0, ppc_index):
     """
-    The current into the fault per phase and per sequence, the earth current, and why a bus is not
-    computed or solved otherwise.
+    The current into the fault per phase and per sequence, the earth current, why a bus is not
+    computed or solved otherwise, and what earths its zero sequence.
     """
     bus = ppc["bus"][ppc_index]
     sequences = [bus[:, magnitude] * np.exp(1j * np.deg2rad(bus[:, angle])) for magnitude, angle in
@@ -175,6 +178,13 @@ def _get_bus_sequence_results(net, ppc, ppc_index):
         note[isolated & in_service] = "not connected to a source"
         note[isolated & ~in_service] = "out of service"
     net.res_bus_sc["note"] = note
+
+    earth_path = np.full(len(bus), "", dtype=object)
+    if to_earth:
+        for code, name in EARTH_PATHS.items():
+            earth_path[ppc_0["bus"][ppc_index, EARTH_PATH] == code] = name
+        earth_path[np.isin(bus[:, SC_NOTE], (NO_EARTH_PATH, SOLVED_AS_2PH))] = "none"
+    net.res_bus_sc["earth_path"] = earth_path
 
 
 # the sources whose current at their bus the sequence results give

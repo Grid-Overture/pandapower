@@ -33,6 +33,7 @@ Change Log
 - [FIXED] short circuit: ``ith_ka`` keeps its d.c. component with kappa above 1.99; m was set to 0 there, and tends to 2 (IEC 60909-0:2001, annex A)
 - [FIXED] short circuit: with ``branch_results=True``, a current source (``sgen.current_source``) gives no current in the branches of a part of the network that nothing joins to the fault, in ``fault="3ph"``, ``"2ph"`` and ``"1ph"`` (IEC 60909-0:2016, 7.2.1, formula (34)); the voltages and powers there are those without it
 - [FIXED] short circuit: with ``branch_results=True`` and ``inverse_y=False``, the branch currents of ``fault="2ph"`` and ``"1ph"`` take each current source to per unit with the base current of its own bus, not of the faulted one, which scaled it by the ratio of their voltages; they are now those of ``inverse_y=True`` at every voltage level
+- [ADDED] short circuit: with ``sequence_results=True``, ``res_bus_sc.earth_path`` tells for a fault to earth whether equipment earths the part of the zero-sequence network the bus is in, the lines' capacitance alone (``c0_nf_per_km``), or nothing, by what is connected and not by the sign of X(0)
 
 [3.5.6] - 2026-10-07
 -------------------------------

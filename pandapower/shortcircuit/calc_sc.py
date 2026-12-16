@@ -125,6 +125,13 @@ def calc_sc(net, bus=None,
             - a note saying why the fault is not computed at the bus (NaN), or why it is solved
               otherwise (a fault to earth where the zero sequence has no path to earth)
 
+            - earth_path, for a fault to earth, what earths the part of the zero-sequence network the bus
+              is in: "equipment"; "line capacitance", the lines' c0_nf_per_km alone; or "none". It tells
+              what is connected, not how much it carries nor the sign of X(0): a very weak earthing is
+              equipment, and so are a trafo's magnetisation and the admittances to earth of an impedance
+              (gf0_pu, bf0_pu), even one that stands for a line. Empty for the other faults, and where the
+              zero sequence is not solved
+
             res_gen_sc, res_ext_grid_sc and res_motor_sc give, for the fault at each source's bus, the
             current from the bus into the source per phase and per sequence (ikss_a_ka, ikss_a_degree ...
             ikss2_ka, ikss2_degree), with the same angles: a source feeding the fault is about 180 degrees
@@ -383,7 +390,7 @@ def _calc_sc_1ph(net, bus):
 
     # zero seq bus impedance
     ppc_0, ppci_0 = _pd2ppc_zero(net, ppc['branch'][:, K_ST])
-    _calc_ybus_zero(ppci_0)
+    _calc_ybus_zero(net, ppci_0)
 
     if net["_options"]["inverse_y"]:
         _calc_zbus(net, ppci)

@@ -22,23 +22,26 @@ The zero-sequence network of the faults to earth, against IEC 60909-0:2001 worke
   that carries nothing needs no zero-sequence data, not even the columns;
 - a transformer's magnetizing data at their limits (mag0_percent 0, si0_hv_partial 0 or 1) are its T model with a
   leg of no impedance, not computed only where an earthed winding is left with no impedance to earth;
+- earth_path tells whether equipment earths the part of the zero sequence a bus is in, the lines' capacitance
+  alone, or nothing, by what is connected;
 - PowerFactory's IEEE 9 and IEEE 14 as shipped (lines with r0 = x0 = 0) give no fault to earth and
   no error.
 """
 
 from copy import deepcopy
+import importlib
 
 import numpy as np
 import pandas as pd
 import pytest
 
 from pandapower.create import create_bus, create_empty_network, create_ext_grid, create_gen, \
-    create_impedance, create_line_from_parameters, create_shunt, create_switch, \
-    create_transformer_from_parameters
+    create_impedance, create_line_from_parameters, create_load, create_shunt, create_switch, \
+    create_transformer_from_parameters, create_ward
 from pandapower.run import runpp
 from pandapower.shortcircuit.calc_sc import calc_sc
 from pandapower.shortcircuit.results import SC_NOTES
-from pandapower.shortcircuit.currents import NO_EARTH_PATH, ZERO_DATA
+from pandapower.shortcircuit.currents import NO_EARTH_PATH, SOLVED_AS_2PH, ZERO_DATA
 from pandapower.test.shortcircuit.reference_cases import load_network
 
 SQRT3 = np.sqrt(3)
@@ -801,3 +804,156 @@ def test_powerfactorys_ieee_networks_as_shipped_give_no_fault_to_earth_and_no_er
     named = ["line %d (r0_ohm_per_km, x0_ohm_per_km: zero)" % k for k in net.line.index[:10]]
     more = len(net.line) - 10
     assert (res.note == ZERO_DATA_NOTE + "; ".join(named) + (" and %d more" % more if more > 0 else "")).all()
+
+
+def cable_network(vector_group="Dyn", rn_ohm=70., c0=250.):
+    """
+    A 220 kV grid, a transformer of `vector_group` to 110 kV, its neutral there earthed through `rn_ohm`, and 6.6 km
+    of cable to a second 110 kV bus.
+    """
+    net = create_empty_network(sn_mva=10)
+    hv, lv, end = create_bus(net, 220), create_bus(net, 110), create_bus(net, 110)
+    grid(net, hv, s_sc_mva=10000.)
+    create_transformer_from_parameters(
+        net, hv, lv, sn_mva=200, vn_hv_kv=220, vn_lv_kv=110, vk_percent=12, vkr_percent=0.5, pfe_kw=0, i0_percent=0,
+        vector_group=vector_group, vk0_percent=11, vkr0_percent=0.5, mag0_percent=100, mag0_rx=0, si0_hv_partial=0.5,
+        rn_ohm=rn_ohm, xn_ohm=0.)
+    cable(net, lv, end, c0)
+    return net, hv, lv, end
+
+
+def cable(net, f, t, c0=250.):
+    return create_line_from_parameters(net, f, t, 6.6, r_ohm_per_km=0.05, x_ohm_per_km=0.12, c_nf_per_km=250,
+                                       max_i_ka=1, r0_ohm_per_km=0.2, x0_ohm_per_km=0.1, c0_nf_per_km=c0,
+                                       endtemp_degree=80)
+
+
+def earth_paths(net, fault="1ph", **kwargs):
+    calc_sc(net, fault=fault, sequence_results=True, **kwargs)
+    return net.res_bus_sc.earth_path.to_dict()
+
+
+@pytest.mark.parametrize("inverse_y", [True, False])
+@pytest.mark.parametrize("case", ["max", "min"])
+@pytest.mark.parametrize("fault", ["1ph", "2ph-e"])
+def test_the_lines_capacitance_is_told_from_an_earthing_where_both_give_a_negative_x0(fault, case, inverse_y):
+    options = {"fault": fault, "case": case, "inverse_y": inverse_y}
+    net, hv, lv, end = cable_network()
+    assert earth_paths(net, **options) == {hv: "equipment", lv: "equipment", end: "equipment"}
+    assert (net.res_bus_sc.xk0_ohm.loc[[lv, end]] < 0).all()
+    assert (net.res_bus_sc.rk0_ohm.loc[[lv, end]] > 200).all()
+
+    net, *_ = cable_network("Dy")
+    assert earth_paths(net, **options) == {hv: "equipment", lv: "line capacitance", end: "line capacitance"}
+    assert (net.res_bus_sc.xk0_ohm.loc[[lv, end]] < 0).all() and (net.res_bus_sc.note == "").all()
+
+    net, *_ = cable_network("Dy", c0=0.)
+    assert earth_paths(net, **options) == {hv: "equipment", lv: "none", end: "none"}
+    assert (net.res_bus_sc.note.loc[[lv, end]] == SC_NOTES[NO_EARTH_PATH if fault == "1ph" else SOLVED_AS_2PH]).all()
+
+
+def earthed_by(equipment):
+    """The network of cable_network with its neutral open and `equipment` the only path to earth at the cable's end."""
+    net, _, lv, end = cable_network("Dy")
+    if equipment == "gen":
+        create_gen(net, end, p_mw=0, sn_mva=50, vn_kv=110, xdss_pu=0.2, rdss_ohm=1., cos_phi=0.8, earthed=True,
+                   r0_ohm=1., x0_ohm=10.)
+    elif equipment == "shunt":
+        create_shunt(net, end, q_mvar=0, rn_ohm=70.)
+    elif equipment == "ext_grid":
+        grid(net, end)
+    elif equipment == "impedance":
+        create_impedance(net, end, create_bus(net, 110), rft_pu=0.01, xft_pu=0.01, sn_mva=10, rft0_pu=0.01,
+                         xft0_pu=0.01, gf0_pu=0., bf0_pu=0.01)
+    else:
+        trafo(net, end, create_bus(net, 20), equipment)
+    return net, lv, end
+
+
+# YNd: solidly earthed; YNy: its magnetisation; ZNd: a zigzag earthing transformer
+@pytest.mark.parametrize("equipment", ["YNd", "YNy", "ZNd", "gen", "shunt", "ext_grid", "impedance"])
+def test_each_equipment_that_earths_a_network_of_cables_is_told(equipment):
+    net, lv, end = earthed_by(equipment)
+    found = earth_paths(net)
+    assert found[lv] == found[end] == "equipment"
+
+
+def test_shunts_wards_and_loads_without_a_zero_sequence_earth_nothing():
+    net, _, lv, end = cable_network("Dy")
+    create_shunt(net, end, q_mvar=10)
+    create_ward(net, end, 1, 1, 1, 1)
+    create_load(net, end, 1, 1)
+    found = earth_paths(net)
+    assert found[lv] == found[end] == "line capacitance"
+
+
+@pytest.mark.parametrize("c0, left", [(250., "line capacitance"), (0., "none")])
+def test_a_zigzag_earthing_transformer_behind_its_open_switch_leaves_what_is_left(c0, left):
+    net, lv, end = earthed_by("ZNd")
+    net.line["c0_nf_per_km"] = c0
+    switch = create_switch(net, end, net.trafo.index[-1], et="t", closed=True)
+    found = earth_paths(net)
+    assert found[lv] == found[end] == "equipment"
+    net.switch.loc[switch, "closed"] = False
+    found = earth_paths(net)
+    assert found[lv] == found[end] == left
+
+
+def test_the_parts_at_both_sides_of_a_delta_winding_each_tell_their_own_path():
+    net, hv, lv, end = cable_network()
+    mv, mv_end = create_bus(net, 20), create_bus(net, 20)
+    trafo(net, end, mv, "Dd")
+    cable(net, mv, mv_end)
+    assert earth_paths(net) == {hv: "equipment", lv: "equipment", end: "equipment", mv: "line capacitance",
+                                mv_end: "line capacitance"}
+
+
+@pytest.mark.parametrize("how", ["open switch", "bus out of service"])
+def test_a_cable_open_at_its_end_is_capacitance_alone(how):
+    net, hv, lv, end = cable_network("Dy")
+    if how == "open switch":
+        create_switch(net, end, 0, et="l", closed=False)
+    else:
+        net.bus.loc[end, "in_service"] = False
+    assert earth_paths(net) == {hv: "equipment", lv: "line capacitance", end: ""}
+
+
+@pytest.mark.parametrize("rn_ohm, c0, expected", [
+    (1e6, 250., "equipment"), (1e6, 0., "equipment"), (1e12, 250., "line capacitance"), (1e12, 0., "none")])
+def test_a_weak_earthing_is_equipment_down_to_the_limit_of_no_path(rn_ohm, c0, expected):
+    net, _, lv, _ = cable_network(rn_ohm=rn_ohm, c0=c0)
+    assert earth_paths(net)[lv] == expected
+
+
+@pytest.mark.parametrize("fault, note", [("1ph", NO_EARTH_PATH), ("2ph-e", SOLVED_AS_2PH)])
+def test_the_earth_path_never_contradicts_the_note(fault, note):
+    # an earthing alone on its part is all of its admittance, and its Z(0) is above what the note takes as no path
+    net, _, _, end = cable_network()
+    alone = create_bus(net, 20)
+    trafo(net, end, alone, "Dd")
+    create_shunt(net, alone, q_mvar=0, rn_ohm=1e12)
+    assert earth_paths(net, fault=fault)[alone] == "none"
+    assert net.res_bus_sc.note.at[alone] == SC_NOTES[note]
+
+
+def test_the_earth_path_is_empty_where_no_zero_sequence_is_solved(monkeypatch):
+    net, hv, lv, end = cable_network()
+    create_bus(net, 110)
+    for fault in ("3ph", "2ph"):
+        assert set(earth_paths(net, fault=fault).values()) == {""}
+    assert earth_paths(net) == {hv: "equipment", lv: "equipment", end: "equipment", 3: ""}
+    # one fault alone tells what it tells among all
+    assert earth_paths(net, bus=end) == {end: "equipment"}
+
+    missing = deepcopy(net)
+    missing.line["r0_ohm_per_km"] = np.nan
+    assert set(earth_paths(missing).values()) == {""}
+    net.ext_grid["in_service"] = False
+    assert set(earth_paths(net).values()) == {""}
+
+    net, *_ = cable_network()
+    calc_sc(net, fault="1ph")
+    assert "earth_path" not in net.res_bus_sc
+    monkeypatch.setattr(importlib.import_module("pandapower.shortcircuit.calc_sc"), "_solve_zero_sequence",
+                        lambda net, ppci_0: False)
+    assert set(earth_paths(net).values()) == {""}

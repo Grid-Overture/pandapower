@@ -152,7 +152,7 @@ def test_inverse_and_factorization_agree():
         for inverse_y in (True, False):
             net = network()
             calc_sc(net, fault=fault, case="max", inverse_y=inverse_y, sequence_results=True)
-            found.append(net.res_bus_sc.drop(columns="note").values)
+            found.append(net.res_bus_sc.drop(columns=["note", "earth_path"]).values)
         assert np.allclose(found[0], found[1], rtol=1e-12, atol=1e-12, equal_nan=True)
 
 
