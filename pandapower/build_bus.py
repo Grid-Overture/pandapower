@@ -11,7 +11,7 @@ import pandas as pd
 from pandapower.auxiliary import _sum_by_group, phase_to_sequence, version_check
 from pandapower.pypower.idx_bus import BUS_I, BASE_KV, PD, QD, GS, BS, VMAX, VMIN, BUS_TYPE, NONE, \
     VM, VA, CID_P, CID_Q, CZD_P, CZD_Q, bus_cols, REF, PV
-from pandapower.pypower.idx_bus_sc import C_MAX, C_MIN, bus_cols_sc
+from pandapower.pypower.idx_bus_sc import C_MAX, C_MIN, GS_C, BS_C, bus_cols_sc
 from .pypower.idx_bus_dc import dc_bus_cols, DC_BUS_TYPE, DC_BUS_AREA, DC_VM, DC_ZONE, DC_VMAX, DC_VMIN, DC_P, DC_BUS_I, \
     DC_BASE_KV, DC_NONE, DC_REF, DC_B2B, DC_PD
 from .pypower.idx_ssc import ssc_cols, SSC_BUS, SSC_R, SSC_X, SSC_SET_VM_PU, SSC_X_CONTROL_VA, SSC_X_CONTROL_VM, \
@@ -383,6 +383,7 @@ def _build_bus_ppc(net, ppc, sequence=None):
         bus_sc = np.empty(shape=(n_bus_ppc, bus_cols_sc), dtype=np.float64)
         bus_sc.fill(np.nan)
         ppc["bus"] = np.hstack((ppc["bus"], bus_sc))
+        ppc["bus"][:, [GS_C, BS_C]] = 0.
 
     # apply consecutive bus numbers
     ppc["bus"][:, BUS_I] = np.arange(n_bus_ppc)
@@ -1031,6 +1032,7 @@ def _add_ext_grid_sc_impedance(net, ppc):
         ppc["bus"][buses, GS] += gs * ppc['baseMVA']
         ppc["bus"][buses, BS] += bs * ppc['baseMVA']
         _keep_sc_admittance(ppc, "ext_grid", eg.index, y_grid * ppc['baseMVA'])
+        _add_admittance_at_fc(ppc, eg_buses_ppc, y_grid * ppc['baseMVA'])
     else:
         ppc["bus"][buses, GS] = gs * ppc['baseMVA']
         ppc["bus"][buses, BS] = bs * ppc['baseMVA']
@@ -1070,6 +1072,7 @@ def _add_motor_impedances_ppc(net, ppc):
     ppc["bus"][buses, GS] += gs
     ppc["bus"][buses, BS] += bs
     _keep_sc_admittance(ppc, "motor", motor.index, y_motor_pu)
+    _add_admittance_at_fc(ppc, motor_buses_ppc, y_motor_pu)
 
 
 def _keep_sc_admittance(ppc, element, index, y):
@@ -1079,6 +1082,27 @@ def _keep_sc_admittance(ppc, element, index, y):
     current from it.
     """
     ppc.setdefault("sc_admittance", {})[element] = (np.asarray(index), np.asarray(y, dtype=np.complex128))
+
+
+def _admittance_at_fc(y):
+    """
+    The admittances y of elements R + jX at the equivalent frequency fc of kappa method C (IEC 60909-0:2001,
+    4.3.1.2 c): 1 / (R + jX fc / f), with fc / f = 0.4 at 50 Hz (20 Hz) and at 60 Hz (24 Hz).
+    """
+    y_c = np.zeros(len(y), dtype=np.complex128)
+    z = 1 / y[y != 0]
+    y_c[y != 0] = 1 / (z.real + 0.4j * z.imag)
+    return y_c
+
+
+def _add_admittance_at_fc(ppc, buses, y):
+    """
+    Adds to GS_C + jBS_C of their buses the admittances y of elements other than generators, each taken to fc on its
+    own: the sum of a bus taken to fc is another impedance where their R/X differ.
+    """
+    y_c = _admittance_at_fc(y)
+    np.add.at(ppc["bus"], (buses, GS_C), y_c.real)
+    np.add.at(ppc["bus"], (buses, BS_C), y_c.imag)
 
 
 def _add_load_sc_impedances_ppc(net, ppc):
@@ -1115,6 +1139,7 @@ def _add_load_sc_impedances_ppc(net, ppc):
         # buses, gs, bs = _sum_by_group(element_buses_ppc, s_element_pu.real, s_element_pu.imag)
         ppc["bus"][buses, GS] += gs * baseMVA  # power in p.u. is equal to admittance in p.u.
         ppc["bus"][buses, BS] += bs * baseMVA
+        _add_admittance_at_fc(ppc, element_buses_ppc, y_element_pu * baseMVA)
 
 
 def _add_c_to_ppc(net, ppc):

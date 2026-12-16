@@ -12,7 +12,8 @@ from scipy.sparse.linalg import factorized
 from pandapower.pypower.idx_brch import F_BUS, T_BUS, BR_R, BR_X
 from pandapower.pypower.idx_bus import BUS_I, GS, BS, BASE_KV
 
-from pandapower.pypower.idx_bus_sc import KAPPA, R_EQUIV, X_EQUIV, GS_P, BS_P, K_G
+from pandapower.pypower.idx_bus_sc import KAPPA, R_EQUIV, X_EQUIV, GS_P, BS_P, K_G, GS_C, BS_C
+from pandapower.build_bus import _admittance_at_fc
 from pandapower.shortcircuit.impedance import _calc_ybus, _calc_zbus, _calc_rx
 
 
@@ -49,19 +50,11 @@ def _kappa_method_c(net, ppc):
     ppc_c = copy.deepcopy(ppc)
     ppc_c["branch"][:, BR_X] *= fc / net.f_hz
 
-    # Generator peak admittance application
-    ppc_c["bus"][np.ix_(~np.isnan(ppc_c["bus"][:, GS_P]), [BS, GS])] =\
-        ppc_c["bus"][np.ix_(~np.isnan(ppc_c["bus"][:, GS_P]), [BS_P, GS_P])]
-
-    # # TODO: Check this
-    # zero_conductance = np.where(ppc["bus"][:,GS] == 0)
-    # ppc_c["bus"][zero_conductance, BS] *= net.f_hz / fc
-
-    conductance = np.nonzero(ppc["bus"][:, GS])
-    z_shunt = 1 / (ppc_c["bus"][conductance, GS] + 1j * ppc_c["bus"][conductance, BS])
-    y_shunt = 1 / (z_shunt.real + 1j * z_shunt.imag * fc / net.f_hz)
-    ppc_c["bus"][conductance, GS] = y_shunt.real[0]
-    ppc_c["bus"][conductance, BS] = y_shunt.imag[0]
+    # every element of a bus is in Z_c, only the generators' own part with the fictitious resistance R_Gf
+    y_gen = np.nan_to_num(ppc["bus"][:, GS_P]) + 1j * np.nan_to_num(ppc["bus"][:, BS_P])
+    y_shunt = ppc["bus"][:, GS_C] + 1j * ppc["bus"][:, BS_C] + _admittance_at_fc(y_gen)
+    ppc_c["bus"][:, GS] = y_shunt.real
+    ppc_c["bus"][:, BS] = y_shunt.imag
     _calc_ybus(ppc_c)
 
     if net["_options"]["inverse_y"]:

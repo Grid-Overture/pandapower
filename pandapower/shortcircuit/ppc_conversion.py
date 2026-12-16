@@ -13,7 +13,7 @@ from pandapower.pd2ppc_zero import _earthed, _neutral_per_winding, _ohm, _trafo3
 from pandapower.auxiliary import _add_auxiliary_elements, _sum_by_group
 from pandapower.build_branch import get_trafo_values, _transformer_correction_factor, \
     _calculate_sc_voltages_of_equivalent_transformers_zero_sequence, ZERO_SEQUENCE_COLUMNS
-from pandapower.build_bus import _keep_sc_admittance
+from pandapower.build_bus import _add_admittance_at_fc, _keep_sc_admittance
 from pandapower.pypower.idx_bus import GS, BS, BASE_KV, BUS_TYPE, NONE
 from pandapower.pypower.idx_brch import BR_X, BR_R, T_BUS, F_BUS, BR_STATUS
 from pandapower.pypower.idx_bus_sc import C_MAX, K_G, K_SG, V_G, \
@@ -284,6 +284,7 @@ def _add_ward_sc_z(net, ppc):
         buses, gs, bs = _sum_by_group(ward_buses_ppc, y_ward_pu.real, y_ward_pu.imag)
         ppc["bus"][buses, GS] += gs
         ppc["bus"][buses, BS] += bs
+        _add_admittance_at_fc(ppc, ward_buses_ppc, y_ward_pu)
 
 
 def _add_sgen_sc_z(net, ppc):
@@ -310,6 +311,7 @@ def _add_sgen_sc_z(net, ppc):
         bus_idx, sgen_gs, sgen_bs = _sum_by_group(sgen_buses_ppc, y_wd_pu.real, y_wd_pu.imag)
         ppc['bus'][bus_idx, GS] += sgen_gs
         ppc['bus'][bus_idx, BS] += sgen_bs
+        _add_admittance_at_fc(ppc, sgen_buses_ppc, y_wd_pu)
 
         # add kappa for peak current
         ppc['bus'][sgen_buses_ppc, KAPPA] = sgen_wd.kappa.values
@@ -331,6 +333,7 @@ def _add_sgen_sc_z(net, ppc):
         bus_idx, sgen_gs, sgen_bs = _sum_by_group(sgen_buses_ppc, y_g_pu.real, y_g_pu.imag)
         ppc['bus'][bus_idx, GS] += sgen_gs
         ppc['bus'][bus_idx, BS] += sgen_bs
+        _add_admittance_at_fc(ppc, sgen_buses_ppc, y_g_pu)
 
 
 def _add_gen_sc_z_kg_ks(net, ppc):

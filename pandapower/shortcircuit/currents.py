@@ -336,8 +336,11 @@ def _calc_ith(net, ppci):
     kappa = ppci["bus"][:, KAPPA]
     f = net.f_hz
     n = 1
-    m = (np.exp(4 * f * tk_s * np.log(kappa - 1)) - 1) / (2 * f * tk_s * np.log(kappa - 1))
-    m[np.nonzero(kappa > 1.99)] = 0
+    # IEC 60909-0:2001, annex A; m tends to 2 as kappa tends to 2 (no resistance)
+    m = np.full(len(kappa), 2.)
+    formula = ~(kappa >= 2)  # also NaN, which stays NaN
+    ln_kappa = np.log(kappa[formula] - 1)
+    m[formula] = np.expm1(4 * f * tk_s * ln_kappa) / (2 * f * tk_s * ln_kappa)
     ppci["bus"][:, M] = m
     ith = (ppci["bus"][:, IKSS1] + ppci["bus"][:, IKSS2]) * np.sqrt(m + n)
     ppci["bus"][:, ITH] = ith
