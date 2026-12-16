@@ -462,7 +462,7 @@ def _calc_branch_currents(net, ppci, bus_idx):
             ybus_fact = ppci["internal"]["ybus_fact"]
             V = np.zeros((n_bus, n_sc_bus), dtype=np.complex128)
             for ix, b in enumerate(bus_idx):
-                V[:, ix] = ybus_fact(current[ix, :] * baseI[b])
+                V[:, ix] = ybus_fact(current[ix, :] * baseI)
 
         fb = np.real(ppci["branch"][:, 0]).astype(np.int64)
         tb = np.real(ppci["branch"][:, 1]).astype(np.int64)
@@ -513,7 +513,7 @@ def _calc_branch_currents(net, ppci, bus_idx):
             ppci["internal"]["branch_ith_t"] = ith_all_t / baseI[tb, None]
         else:
             ppci["branch"][:, ITH_F] = np.nan_to_num(minmax(ith_all_f, axis=1) / baseI[fb])
-            ppci["branch"][:, ITH_T] = np.nan_to_num(minmax(ith_all_t, axis=1) / baseI[fb])
+            ppci["branch"][:, ITH_T] = np.nan_to_num(minmax(ith_all_t, axis=1) / baseI[tb])
 
     # Update bus index for branch results
     if net._options["return_all_currents"]:
@@ -770,9 +770,9 @@ def _calc_branch_currents_complex(net, ppci, bus_idx):
             ith_all_f[np.abs(ith_all_f) < 1e-10] = np.nan
             ith_all_t[np.abs(ith_all_t) < 1e-10] = np.nan
             # ppci["branch"][:, ITH_F] = minmax(np.abs(ith_all_f), axis=1) / baseI[fb]
-            # ppci["branch"][:, ITH_T] = minmax(np.abs(ith_all_t), axis=1) / baseI[fb]
+            # ppci["branch"][:, ITH_T] = minmax(np.abs(ith_all_t), axis=1) / baseI[tb]
             ppci["branch"][:, ITH_F] = np.nanmax(np.abs(ith_all_f), axis=1) / baseI[fb]
-            ppci["branch"][:, ITH_T] = np.nanmax(np.abs(ith_all_t), axis=1) / baseI[fb]
+            ppci["branch"][:, ITH_T] = np.nanmax(np.abs(ith_all_t), axis=1) / baseI[tb]
 
     # Update bus index for branch results
     if net._options["return_all_currents"]:
