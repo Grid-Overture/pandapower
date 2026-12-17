@@ -311,7 +311,8 @@ def test_generators_on_the_network_take_their_own_k_g(vn_kv, expected):
 def test_either_mark_makes_the_unit(oltc, gens, case, fault):
     """
     The generators name the transformer, or the transformer is marked and the generators at its node name none: either
-    says which generators and which transformer are the unit of 6.7, and (21) takes Z_THV "without correction factor KT".
+    says which generators and which transformer are the unit of 6.7, and (21) takes Z_THV "without correction factor
+    KT".
     """
     found = []
     for marks in ((True, True), (True, False), (False, True)):
@@ -382,6 +383,14 @@ def lv_switch_open():
     return net
 
 
+def hv_bus_out_of_service(gens, marks, hv_switch=True):
+    """The unit's own 110 kV bus is out of service, with the grid at another: the transformer is in service."""
+    net = one_unit(gens, marks=marks)
+    net.trafo["hv_bus"] = create_bus(net, 110., in_service=False)
+    create_switch(net, net.trafo.hv_bus.at[0], 0, "t", closed=hv_switch)
+    return net
+
+
 def at_the_hv_bus():
     net = one_unit([])
     add_gen(net, 0, {**G, "vn_kv": 120.}, 0)
@@ -420,12 +429,21 @@ NO_UNIT = {
         lambda: one_unit([G, {**G20, "pg_percent": 0.}], marks=(False, True)), "different pg_percent"),
     "no cos_phi, one": (lambda: one_unit([{**G, "cos_phi": np.nan}]), "no cos_phi"),
     "no cos_phi, two": (lambda: one_unit([G, {**G20, "cos_phi": np.nan}]), "no cos_phi"),
-    "behind a line": (behind_a_line, "trafo 0: it does not exist, is out of service or is not joined"),
+    "behind a line": (behind_a_line, "trafo 0: it does not exist, it or its high-voltage bus is out of service, or"),
     "one behind a line": (one_at_the_node_one_behind_a_line, "trafo 0: "),
     "at the hv bus": (at_the_hv_bus, "not joined"),
     "lv switch open": (lv_switch_open, "not joined"),
     "bus switch open": (lambda: joined_by_a_switch(False), "trafo 0: "),
     "trafo out of service": (lambda: one_unit([G, G20], in_service=False), "out of service"),
+    "trafo out of service, trafo marked": (
+        lambda: one_unit([G, G20], marks=(False, True), in_service=False), "trafo 0: "),
+    "hv bus out of service": (lambda: hv_bus_out_of_service([G, G20], (True, True)), "its high-voltage bus is out of"),
+    "hv bus out of service, trafo marked": (
+        lambda: hv_bus_out_of_service([G], (False, True)), "its high-voltage bus is out of service"),
+    "hv bus out of service, generators marked": (
+        lambda: hv_bus_out_of_service([G, G20, G60], (True, False)), "its high-voltage bus is out of service"),
+    "hv bus out of service and hv switch open": (
+        lambda: hv_bus_out_of_service([G, G20], (True, True), hv_switch=False), "its high-voltage bus is out of"),
     "trafo that does not exist": (lambda: one_unit([{**G, "power_station_trafo": 7}]), "trafo 7: it does not exist"),
     "two trafos named": (lambda: two_trafos([G, G20], [0, 1]), "trafo 0, 1: the generators of the bus name different"),
     "two trafos marked": (lambda: two_trafos([G, G20], np.nan), "trafo 0, 1: marked power_station_unit at one bus"),
@@ -451,6 +469,29 @@ def test_any_other_arrangement_is_as_without_marks(name, case, fault):
     assert net.res_gen_sc.note.str.contains(text, regex=False).any()
     assert (net.res_gen_sc.note != "").all()
     assert not plain.res_gen_sc.note.str.contains("unit").any()
+
+
+@pytest.mark.parametrize("marks", ((True, True), (True, False), (False, True)))
+@pytest.mark.parametrize("case", ("max", "min"))
+def test_a_unit_switched_off_at_its_hv_side_is_still_a_unit(case, marks):
+    """At the terminals each generator has its own K_G,SO and U_rG, with nothing beyond the transformer."""
+    net = one_unit([G, G20], marks=marks)
+    create_switch(net, 0, 0, "t", closed=False)
+    calc_sc(net, case=case, sequence_results=True)
+    z = parallel(*[k_own(g, False, case) * z_gen(g) for g in (G, G20)])
+    c = 1.1 if case == "max" else 1.
+    assert np.isclose(net.res_bus_sc.ikss_ka.at[1], current("3ph", c * U_RG, z), rtol=1e-9, atol=0)
+    assert not net.res_gen_sc.note.str.contains("no power station unit").any()
+
+
+def test_a_marked_trafo_out_of_the_calculation_is_not_named_beside_a_unit():
+    net = two_trafos([G, G20], 0)
+    net.trafo.loc[1, "hv_bus"] = create_bus(net, 110., in_service=False)
+    calc_sc(net, sequence_results=True)
+    alone = one_unit([G, G20])
+    calc_sc(alone, sequence_results=True)
+    assert np.allclose(net.res_bus_sc.loc[[0, 1], RESULTS], alone.res_bus_sc[RESULTS], rtol=1e-9, atol=0)
+    assert net.res_gen_sc.note.tolist() == alone.res_gen_sc.note.tolist()
 
 
 @pytest.mark.parametrize("gens", ([G], [G, G20]), ids=("one", "two"))

@@ -1570,11 +1570,12 @@ def _power_station_units(net):
     The power station units of the short circuit (IEC 60909-0:2016, 6.7): the generators and the transformer that K_S
     or K_SO corrects as a whole.
 
-    A unit is a two-winding transformer in service and every generator in service at the node of its low-voltage side
-    (buses joined by closed bus-bus switches are one node). A generator there names it (gen.power_station_trafo) or,
-    where none names a transformer, it is the only one there marked trafo.power_station_unit. With several generators,
-    all have the same vn_kv and, in the maximum case, the same pg_percent (0 where not given; also with an on-load tap
-    changer, whose formula (22) does not use it). In the maximum case all have their cos_phi.
+    A unit is a two-winding transformer in service, with its buses in service, and every generator in service at the
+    node of its low-voltage side (buses joined by closed bus-bus switches are one node). A generator there names it
+    (gen.power_station_trafo) or, where none names a transformer, it is the only one there marked
+    trafo.power_station_unit. With several generators, all have the same vn_kv and, in the maximum case, the same
+    pg_percent (0 where not given; also with an on-load tap changer, whose formula (22) does not use it). In the maximum
+    case all have their cos_phi.
 
     Returns:
         unit: for each row of net.gen, the row of net.trafo of its unit, -1 where it is in none
@@ -1622,7 +1623,10 @@ def _power_station_units(net):
         named[given] = trafo.index.get_indexer(gen.power_station_trafo.values[rows[given]].astype(np.int64))
         named[given & (named < 0)] = missing
     lv_node = node_of(trafo.lv_bus.values)
-    joined = np.append(np.where(trafo.in_service.values.astype(bool), lv_node, -1), -1)
+    # a transformer with a bus out of service is not in the calculation, even if it is in service itself
+    present = trafo.in_service.values.astype(bool) & \
+        np.isin(trafo.hv_bus.values, net["_is_elements"]["bus_is_idx"])
+    joined = np.append(np.where(present, lv_node, -1), -1)
     switch = net.switch[(net.switch.et.values == "t") & ~net.switch.closed.values.astype(bool)]
     if len(switch):
         opened = trafo.index.get_indexer(switch.element.values)
@@ -1632,6 +1636,7 @@ def _power_station_units(net):
     by_name = at_nodes(given)
     alone = np.flatnonzero(marked & (joined[:-1] >= 0))
     alone = alone[~by_name[joined[alone]]]
+    idle = np.flatnonzero(marked & (lv_node >= 0) & (joined[:-1] < 0))
     several_marked = np.bincount(joined[alone], minlength=count) > 1
     trafo_at = np.full(count, -1, dtype=np.int64)
     trafo_at[joined[alone]] = alone
@@ -1642,8 +1647,11 @@ def _power_station_units(net):
     named_away[named[away]] = True
     vn_kv, pg_percent, cos_phi = (gen[c].values[rows].astype(float) for c in ("vn_kv", "pg_percent", "cos_phi"))
     factors = net["_options"]["case"] == "max"  # in the minimum case K_S and K_SO are 1, whatever their data
+    not_there = "it or its high-voltage bus is out of service, or it is not joined to the generator's bus at its " \
+        "low-voltage side"
     reasons = np.select(
-        [trafo_at < 0,
+        [(trafo_at < 0) & (np.bincount(lv_node[idle], minlength=count) > 0),
+         trafo_at < 0,
          by_name & differ(named, given),
          several_marked,
          at_nodes(away),
@@ -1651,17 +1659,18 @@ def _power_station_units(net):
          differ(vn_kv),
          differ(np.nan_to_num(pg_percent)) & factors,
          at_nodes(np.isnan(cos_phi)) & factors],
-        ["",
+        [not_there,
+         "",
          "the generators of the bus name different transformers",
          "marked power_station_unit at one bus, and no generator names one of them",
-         "it does not exist, is out of service or is not joined to the generator's bus at its low-voltage side",
+         "it does not exist, " + not_there,
          "a generator at another bus names it",
          "its generators have different vn_kv",
          "its generators have different pg_percent",
          "a generator has no cos_phi"], "").astype(object)
     for at in np.flatnonzero(reasons != ""):
         names = np.unique(gen.power_station_trafo.values[rows[given & (node == at)]].astype(np.int64)) if by_name[at] \
-            else trafo.index[alone[joined[alone] == at]]
+            else trafo.index[alone[joined[alone] == at] if trafo_at[at] >= 0 else idle[lv_node[idle] == at]]
         reasons[at] = "trafo %s: %s" % (", ".join(str(name) for name in names), reasons[at])
     trafo_at[reasons != ""] = -1
     unit[rows] = trafo_at[node]
@@ -1672,14 +1681,15 @@ def _power_station_units(net):
     named_rows[named[given]] = True
     in_unit = np.zeros(missing, dtype=bool)
     in_unit[trafo_at[trafo_at >= 0]] = True
-    corrected = {"trafo": (marked & ~in_unit & ((lv_node >= 0) | named_rows[:-1]), (lv_node,))}
+    corrected = {"trafo": (marked & ~in_unit & ((lv_node >= 0) | named_rows[:-1]), (lv_node,), present)}
     if len(net.trafo3w):
         sides = tuple(node_of(net.trafo3w[side].values) for side in ("mv_bus", "lv_bus"))
-        corrected["trafo3w"] = (without_kt["trafo3w"] & ((sides[0] >= 0) | (sides[1] >= 0)), sides)
-    for table, (apart, sides) in corrected.items():
+        corrected["trafo3w"] = (without_kt["trafo3w"] & ((sides[0] >= 0) | (sides[1] >= 0)), sides,
+                                net.trafo3w.in_service.values.astype(bool))
+    for table, (apart, sides, shown) in corrected.items():
         without_kt[table] = without_kt[table] & ~apart
         # named where the reason of the node does not say it: beside a unit, or with three windings
-        for k in np.flatnonzero(apart & net[table].in_service.values.astype(bool)):
+        for k in np.flatnonzero(apart & shown):
             for at in {side[k] for side in sides if side[k] >= 0}:
                 if table == "trafo3w" or trafo_at[at] >= 0:
                     here = rows[node == at]

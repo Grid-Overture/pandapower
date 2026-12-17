@@ -95,8 +95,9 @@ generator and its unit transformer as a whole, instead of :math:`K_G` and :math:
 three-phase or a line-to-line fault at the generator's terminals, the generator is corrected with :math:`K_{G,S}` or
 :math:`K_{G,SO}` and the transformer is not (7.2.2 and 7.2.3).
 
-A unit is a two-winding transformer in service and all the generators in service at its low-voltage bus; buses joined by closed
-bus-bus switches count as one. Either of the two marks is enough:
+A unit is a two-winding transformer in service, with its buses in service, and all the generators in service at its low-voltage
+bus; buses joined by closed bus-bus switches count as one. A unit whose transformer is only switched off at its high-voltage side
+is still one. Either of the two marks is enough:
 
 - a generator there names the transformer in :code:`gen.power_station_trafo`, or
 - the transformer is marked :code:`trafo.power_station_unit`, and no generator there names a transformer.
@@ -115,7 +116,9 @@ For a three-phase or a line-to-line fault at the terminals, each of them is corr
 
 The marks form no unit, and :math:`K_G` and :math:`K_T` are applied apart, where
 
-- the transformer named does not exist, is out of service or is not joined to the generator's bus at its low-voltage side,
+- the transformer named does not exist,
+- the transformer named or marked is out of service, has its high-voltage bus out of service or is not joined to the generator's
+  bus at its low-voltage side,
 - the generators at the bus name different transformers, or generators at different buses name the same one,
 - two transformers at the bus are marked and no generator names one of them,
 - the generators have different :math:`vn\_kv`,
