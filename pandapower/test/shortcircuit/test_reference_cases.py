@@ -68,7 +68,7 @@ def test_a_generator_of_the_minimum_is_a_grid_of_its_own_impedance(case, fault):
     for gen in net.gen[net.gen.in_service].itertuples():
         vn_kv = net.bus.vn_kv.at[gen.bus]
         z_g = complex(gen.rdss_ohm, gen.xdss_pu * gen.vn_kv ** 2 / gen.sn_mva)
-        create_ext_grid(grids, gen.bus, s_sc_min_mva=(0.95 if vn_kv < 1 else 1.) * vn_kv ** 2 / abs(z_g),
+        create_ext_grid(grids, gen.bus, s_sc_min_mva=(0.95 if vn_kv <= 1 else 1.) * vn_kv ** 2 / abs(z_g),
                         rx_min=z_g.real / z_g.imag)
     for n in (net, grids):
         calc_sc(n, fault=fault, case="min", lv_tol_percent=LV_TOL_PERCENT, branch_results=True)
