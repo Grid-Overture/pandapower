@@ -94,7 +94,9 @@ def create_transformer(
             net.trafo_characteristic_table
         tap_changer_type: specifies the phase shifter type ("Ratio", "Symmetrical", "Ideal", "Tabular", None: no tap
             changer)
-        xn_ohm: reactance of the neutral earthing impedance (Z_N) for short circuit calculation
+        xn_ohm: reactance of the neutral earthing impedance (Z_N) for short circuit calculation, in
+            ohm: that of the earthed winding. Where both windings are earthed (YNyn, ZNyn) it is the high voltage
+            one's, and the low voltage one is solidly earthed; rn_hv_ohm to xn_lv_ohm give each its own
         rn_ohm: resistance of the neutral earthing impedance (Z_N, e.g. a neutral earthing resistor) for short circuit calculation
         rn_hv_ohm: resistance of the neutral earthing impedance of the high voltage winding for short circuit
             calculation; where a winding's neutral impedance is given, it replaces rn_ohm and xn_ohm
@@ -258,7 +260,9 @@ def create_transformers(
         id_characteristic_table: id of the SplineCharacteristic, default None
         pt_percent: default nan
         oltc: default False
-        xn_ohm: reactance of the neutral earthing impedance (Z_N) for short circuit calculation, default nan
+        xn_ohm: reactance of the neutral earthing impedance (Z_N) for short circuit calculation, in
+            ohm: that of the earthed winding. Where both windings are earthed (YNyn, ZNyn) it is the high voltage
+            one's, and the low voltage one is solidly earthed; rn_hv_ohm to xn_lv_ohm give each its own. Default nan
         rn_ohm: resistance of the neutral earthing impedance (Z_N, e.g. a neutral earthing resistor) for short circuit calculation, default nan
         rn_hv_ohm: resistance of the neutral earthing impedance of the high voltage winding for short circuit
             calculation; where a winding's neutral impedance is given, it replaces rn_ohm and xn_ohm
@@ -438,7 +442,9 @@ def create_transformer_from_parameters(
             net.trafo_characteristic_table
         pt_percent: (short circuit only)
         oltc: (short circuit only)
-        xn_ohm: reactance of the neutral earthing impedance (Z_N) for short circuit calculation
+        xn_ohm: reactance of the neutral earthing impedance (Z_N) for short circuit calculation, in
+            ohm: that of the earthed winding. Where both windings are earthed (YNyn, ZNyn) it is the high voltage
+            one's, and the low voltage one is solidly earthed; rn_hv_ohm to xn_lv_ohm give each its own
         rn_ohm: resistance of the neutral earthing impedance (Z_N, e.g. a neutral earthing resistor) for short circuit calculation
         rn_hv_ohm: resistance of the neutral earthing impedance of the high voltage winding for short circuit
             calculation; where a winding's neutral impedance is given, it replaces rn_ohm and xn_ohm
@@ -686,7 +692,9 @@ def create_transformers_from_parameters(  # index missing ?
             net.trafo_characteristic_table
         pt_percent: (short circuit only)
         oltc: (short circuit only)
-        xn_ohm: reactance of the neutral earthing impedance (Z_N) for short circuit calculation
+        xn_ohm: reactance of the neutral earthing impedance (Z_N) for short circuit calculation, in
+            ohm: that of the earthed winding. Where both windings are earthed (YNyn, ZNyn) it is the high voltage
+            one's, and the low voltage one is solidly earthed; rn_hv_ohm to xn_lv_ohm give each its own
         rn_ohm: resistance of the neutral earthing impedance (Z_N, e.g. a neutral earthing resistor) for short circuit calculation
         rn_hv_ohm: resistance of the neutral earthing impedance of the high voltage winding for short circuit
             calculation; where a winding's neutral impedance is given, it replaces rn_ohm and xn_ohm

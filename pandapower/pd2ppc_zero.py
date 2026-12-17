@@ -286,7 +286,8 @@ def _add_trafo_sc_impedance_zero(net, ppc, trafo_df=None, k_st=None):
             tap_hv = np.square(vn_trafo_hv / vn_bus_hv) * (3 * net.sn_mva)
 
         # per unit on the side of the earthed winding (a YNyn's T model on the low-voltage one)
-        tap_corr = tap_hv if vector_group.lower() in ("ynd", "yny", *ZIGZAG_HV) else tap_lv
+        on_hv_side = vector_group.lower() in ("ynd", "yny", *ZIGZAG_HV)
+        tap_corr = tap_hv if on_hv_side else tap_lv
         z_sc = vk0_percent / 100.0 / sn_trafo_mva * tap_corr
         r_sc = vkr0_percent / 100.0 / sn_trafo_mva * tap_corr
         z_sc = z_sc.astype(float)
@@ -297,16 +298,6 @@ def _add_trafo_sc_impedance_zero(net, ppc, trafo_df=None, k_st=None):
         # z0_k = (r_sc + x_sc * 1j) / parallel * vn_trafo_hv / vn_bus_hv
         # z0_k = (r_sc + x_sc * 1j) / parallel * tap_hv
         z0_k = (r_sc + x_sc * 1j) / parallel
-        xn_ohm = trafos["xn_ohm"].fillna(0).values
-        # Neutral earthing impedance Z_N (e.g. an earthing transformer star point
-        # grounded through a neutral earthing resistor/reactor). xn_ohm carries
-        # the reactance, rn_ohm the resistance.
-        rn_ohm = (trafos["rn_ohm"].fillna(0).values
-                   if "rn_ohm" in trafos.columns else np.zeros_like(xn_ohm))
-        zn_ohm = rn_ohm + 1j * xn_ohm
-        zn_lv_ohm = np.zeros(len(trafos), dtype=np.complex128)
-        if mode == "sc":
-            zn_ohm, zn_lv_ohm = _neutral_per_winding(trafos, vector_group, zn_ohm)
         k_st_tr = trafos["k_st"].fillna(1).values
 
         if mode == "sc":  # or trafo_model == "pi":
@@ -316,24 +307,34 @@ def _add_trafo_sc_impedance_zero(net, ppc, trafo_df=None, k_st=None):
             # K_T, or K_S or K_SO (K_ST) in a power station unit (IEC 60909-0:2016, 6.3.3 and 6.7)
             z0_k *= kt * k_st_tr
 
-        # Neutral earthing impedance for earthed-star transformers: the
-        # single-phase earth-fault return current sees 3*Z_N, so add it in series
-        # with the zero-sequence impedance. The neutral sits on the earthed-star
-        # winding, so Z_N is referred to the per-unit base via that winding's bus
-        # voltage. Added after the IEC correction factors (the NER is not part of
-        # the transformer impedance and must not be scaled by them;
-        # IEC 60909-0:2016, 6.7.2, says it of K_SO).
-        zn_pu = np.zeros(len(trafos), dtype=np.complex128)
-        if np.any(np.abs(zn_ohm) > 0) and vector_group.lower() in EARTHED_NEUTRAL:
-            vn_earth = vn_bus_hv if vector_group.lower() in EARTHED_HV else vn_bus_lv
-            zn_pu = 3 * zn_ohm / ((vn_earth ** 2) / net.sn_mva)
-            # Ordinary earthed-star groups: add 3*Z_N in series with z0_k here.
-            # Zigzag groups place 3*Z_N at the star-point node in their own branch
-            # below (so z0_k stays the bare leakage for the si0 split).
-            if vector_group.lower() not in ZIGZAG_HV:
-                z0_k = z0_k + zn_pu
+        # The neutral earthing impedance Z_N of each winding: the current in it is three times the winding's I(0),
+        # so the winding's own leg of the T model has 3 Z_N in series, whole, whatever share of the leakage
+        # si0_hv_partial gives the leg (IEC TR 60909-4:2000, table 1, no. 4a and 4b). Without the correction factors,
+        # so it is added after them: "Impedances between a star point and earth shall be introduced without
+        # correction factor." (IEC 60909-0:2016, 6.3.3; 6.7.2 says it of K_SO)
+        zn_hv = zn_lv = 0.
+        if mode == "sc":
+            zn_hv, zn_lv = _neutral_per_winding(trafos, vector_group)
+            # per unit on the voltage of the winding's own bus, and from there to the side z0_k is on
+            zn_hv = 3 * zn_hv / ((vn_bus_hv ** 2) / net.sn_mva)
+            zn_lv = 3 * zn_lv / ((vn_bus_lv ** 2) / net.sn_mva)
+            if on_hv_side:
+                zn_lv = zn_lv * tap_hv / tap_lv
+            else:
+                zn_hv = zn_hv * tap_lv / tap_hv
+            if vector_group.lower() == "yzn":
+                # the factor on this group's admittance is the transformer's, not its neutral impedance's
+                zn_lv = YZN_FACTOR * zn_lv
+        else:
+            # the unbalanced power flow keeps one Z_N, in the leakage that si0_hv_partial splits
+            zn_ohm = _ohm(trafos, "rn_ohm") + 1j * _ohm(trafos, "xn_ohm")
+            if np.any(np.abs(zn_ohm) > 0):
+                vn_earth = vn_bus_hv if vector_group.lower() in EARTHED_HV else vn_bus_lv
+                z0_k = z0_k + 3 * zn_ohm / ((vn_earth ** 2) / net.sn_mva)
 
-        y0_k = 1 / z0_k  # adding admittance for "pi" model
+        # the leakage and the earthed winding's 3 Z_N in series, for the "pi" model
+        z0_kn = z0_k + zn_hv + zn_lv
+        y0_k = 1 / z0_kn  # adding admittance for "pi" model
         # y0_k = 1 / (z0_k * k_st_tr + 3j * z_n_ohm)  # adding admittance for "pi" model
 
         # =============================================================================
@@ -352,8 +353,8 @@ def _add_trafo_sc_impedance_zero(net, ppc, trafo_df=None, k_st=None):
         #     za=ZAN|_|                  |_| zb=ZBN
         #            |                    |
         # =============================================================================
-        z1 = si0_hv_partial * z0_k
-        z2 = (1 - si0_hv_partial) * z0_k
+        z1 = si0_hv_partial * z0_k + zn_hv
+        z2 = (1 - si0_hv_partial) * z0_k + zn_lv
         z3 = z0_mag
         z_temp = z1 * z2 + z2 * z3 + z1 * z3
         if mode == "sc":
@@ -402,7 +403,7 @@ def _add_trafo_sc_impedance_zero(net, ppc, trafo_df=None, k_st=None):
 
         elif vector_group.lower() == "yyn":
             if trafo_model == "pi":
-                y = 1 / (z0_mag + z0_k).astype(complex)  # pi model
+                y = 1 / (z0_mag + z0_kn).astype(complex)  # pi model
             else:
                 # y = (YAB_AN + YBN).astype(complex)  # T model
                 y = (YAB + YAB_BN + YBN).astype(complex)  # T model
@@ -426,7 +427,7 @@ def _add_trafo_sc_impedance_zero(net, ppc, trafo_df=None, k_st=None):
 
         elif vector_group.lower() == "yny":
             if trafo_model == "pi":
-                y = 1 / (z0_mag + z0_k).astype(complex)  # pi model
+                y = 1 / (z0_mag + z0_kn).astype(complex)  # pi model
             else:
                 y = (YAB_BN + YAN).astype(complex)  # T model
             y_sym = y * in_service.values * 2 * ppc["branch"][ppc_idx, TAP] ** 2
@@ -442,7 +443,7 @@ def _add_trafo_sc_impedance_zero(net, ppc, trafo_df=None, k_st=None):
             # y is per unit on the network's base, as a branch's admittance is: the
             # short circuit does not take the base again
             base = 1. if mode == "sc" else ppc["baseMVA"]
-            y_asym = (1.1547) * y * in_service.values * base * 2
+            y_asym = YZN_FACTOR * y * in_service.values * base * 2
 
         elif vector_group.lower() in ZIGZAG_HV:
             # Zigzag earthing transformer. The zigzag (ZN) winding presents a low
@@ -455,8 +456,7 @@ def _add_trafo_sc_impedance_zero(net, ppc, trafo_df=None, k_st=None):
             # Per the YNzn T-model (PF TechRef Fig 8.3, J&P App.5): the HV zigzag
             # shunt = the HV-WINDING leakage portion (si0_hv_partial) in series
             # with 3*Z_N at the star-point node -- NOT the full HV+LV leakage.
-            z0_leak = z0_k          # for zigzag groups z0_k is the bare leakage
-            z0_hv = si0_hv_partial * z0_leak + zn_pu
+            z0_hv = z1
             # Both are written on the branch's ends, as the other groups' are: they
             # follow it behind an open switch and out of the calculation.
             y_sym = in_service.values / z0_hv * 2 * ppc["branch"][ppc_idx, TAP] ** 2
@@ -466,9 +466,8 @@ def _add_trafo_sc_impedance_zero(net, ppc, trafo_df=None, k_st=None):
             # primary being decoupled). A delta / unearthed-wye secondary (ZNd /
             # ZNy) has no LV zero-sequence path.
             if vector_group.lower() == "znyn":
-                z0_lv = (z0_mag + (1.0 - si0_hv_partial) * z0_leak) * tap_lv / tap_hv
-                # the star's own neutral impedance (rn_lv_ohm, xn_lv_ohm), 3 Z_N in series
-                z0_lv = z0_lv + 3 * zn_lv_ohm / ((vn_bus_lv ** 2) / net.sn_mva)
+                # with the star's own neutral impedance (rn_lv_ohm, xn_lv_ohm) in z2
+                z0_lv = (z0_mag + z2) * tap_lv / tap_hv
                 y_asym = in_service.values / z0_lv * 2 - y_sym
 
         elif vector_group[-1].isdigit():
@@ -499,40 +498,33 @@ def _own_or_positive(trafos, zero_column, positive_column):
 
 # the neutral impedance of each winding of a trafo, in ohms
 NEUTRAL_PER_WINDING = ("rn_hv_ohm", "xn_hv_ohm", "rn_lv_ohm", "xn_lv_ohm")
-# the vector groups whose neutral impedance (rn_ohm, xn_ohm) pandapower adds, and of them those whose
-# earthed winding is the high-voltage one (the others: the low-voltage one)
-EARTHED_NEUTRAL = ("dyn", "ynd", "yyn", "ynyn", "yny", "yzn", "znyn", "znd", "zny", "zd")
+# the vector groups whose high-voltage winding has an earthed neutral, and those whose low-voltage one has
 EARTHED_HV = ("ynd", "yny", "ynyn", "znyn", "znd", "zny", "zd")
-# and of those, the ones whose high-voltage winding is a zigzag
+EARTHED_LV = ("dyn", "yyn", "ynyn", "yzn", "znyn")
+# and the ones whose high-voltage winding is a zigzag
 ZIGZAG_HV = ("znyn", "znd", "zny", "zd")
+# pandapower's factor on the zero-sequence admittance of a Yzn
+YZN_FACTOR = 1.1547
 
 
-def _neutral_per_winding(trafos, vector_group, zn_ohm):
+def _neutral_per_winding(trafos, vector_group):
     """
-    (The neutral impedance pandapower places on the earthed winding, the one of a ZNyn's star) of
-    each transformer, in ohms: where a row gives the neutral impedance of each winding (rn_hv_ohm,
-    xn_hv_ohm, rn_lv_ohm, xn_lv_ohm), that of its earthed winding; a YNyn's two in series on the
-    high-voltage side, the low-voltage one referred by the rated ratio. Elsewhere rn_ohm and xn_ohm.
+    The neutral impedance of the high-voltage and of the low-voltage winding of each transformer, each in ohms of
+    its own side, 0 for a winding without an earthed neutral: where a row gives one per winding (rn_hv_ohm,
+    xn_hv_ohm, rn_lv_ohm, xn_lv_ohm), those. Elsewhere rn_ohm and xn_ohm, on the earthed winding; where both are
+    (YNyn, ZNyn), on the high-voltage one, the low-voltage one being solidly earthed.
     """
-    zn_lv_ohm = np.zeros(len(trafos), dtype=np.complex128)
-    if not any(c in trafos.columns for c in NEUTRAL_PER_WINDING):
-        return zn_ohm, zn_lv_ohm
+    group = vector_group.lower()
+    one = _ohm(trafos, "rn_ohm") + 1j * _ohm(trafos, "xn_ohm")
+    none = np.zeros(len(trafos), dtype=np.complex128)
     given = np.zeros(len(trafos), dtype=bool)
     for column in NEUTRAL_PER_WINDING:
         if column in trafos.columns:
             given |= trafos[column].notna().values
     hv = _ohm(trafos, "rn_hv_ohm") + 1j * _ohm(trafos, "xn_hv_ohm")
     lv = _ohm(trafos, "rn_lv_ohm") + 1j * _ohm(trafos, "xn_lv_ohm")
-    group = vector_group.lower()
-    if group == "ynyn":
-        folded = hv + lv * np.square(trafos.vn_hv_kv.values / trafos.vn_lv_kv.values)
-    elif group in EARTHED_HV:
-        folded = hv
-    else:
-        folded = lv
-    if group == "znyn":
-        zn_lv_ohm = np.where(given, lv, 0)
-    return np.where(given, folded, zn_ohm), zn_lv_ohm
+    return (np.where(given, hv, one) if group in EARTHED_HV else none,
+            np.where(given, lv, none if group in EARTHED_HV else one) if group in EARTHED_LV else none)
 
 
 def _earthed(gen):

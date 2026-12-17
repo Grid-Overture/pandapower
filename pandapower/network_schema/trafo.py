@@ -189,7 +189,8 @@ _trafo_columns = {
     "xn_ohm": pa.Column(
         float,
         required=False,
-        description="impedance of the grounding reactor (Z_N) for short circuit calculation",
+        description="impedance of the grounding reactor (Z_N) for short circuit calculation, of the hv winding where "
+        "both are earthed",
         metadata={"sc": True},
     ),
     "pt_percent": pa.Column(float, required=False, description="", metadata={"sc": True}),
