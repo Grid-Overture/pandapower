@@ -40,6 +40,12 @@ them, the zero one not), while pandapower's own branch columns keep no clocks. T
 elements whose branch results are wanted, so that a sweep over every bus with "return_all_currents=True" keeps its
 memory bounded. Faults in a part of the network without a source are not computed (NaN).
 
+Where the zero sequence has no path to earth, the branches of a two-phase-to-ground fault carry no zero-sequence current
+in the faulted part, and its zero-sequence voltage is that of the fault through the transformers' rated ratios. Where
+transformers in parallel, earthed at both windings, have rated ratios that differ by more than 1e-5, no voltage leaves
+them without current: the part is still reported as without a path to earth, and the zero sequence and the phases at its
+branch ends, with pandapower's own "ikss_ka" there, are not computed (NaN).
+
 **Ad 1)** The pandapower short-circuit calculation supports following elements:
 
 * `sgen` (as motor, or as full converter generator, or as asynchronous machine, or as doubly-fed asynchronous machine),

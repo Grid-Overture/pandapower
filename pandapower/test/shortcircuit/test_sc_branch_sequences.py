@@ -6,7 +6,8 @@
 """
 The sequence results at branch ends (sequence_results with branch_results): currents and voltages per phase
 and per sequence with angle, turned by the transformers' clocks; fused switches; islands without a source, with
-and without check_connectivity; the option branches and the faults solved in groups; the current sources.
+and without check_connectivity; the option branches and the faults solved in groups; the current sources; the faults to
+earth where the zero sequence has no path to it.
 """
 
 import logging
@@ -17,8 +18,8 @@ import pandas as pd
 import pytest
 
 from pandapower.create import create_bus, create_empty_network, create_ext_grid, create_gen, create_impedance, \
-    create_line_from_parameters, create_motor, create_sgen, create_switch, create_transformer3w_from_parameters, \
-    create_transformer_from_parameters
+    create_line_from_parameters, create_motor, create_sgen, create_shunt, create_switch, \
+    create_transformer3w_from_parameters, create_transformer_from_parameters
 from pandapower.run import runpp
 from pandapower.shortcircuit import currents
 from pandapower.shortcircuit.calc_sc import calc_sc
@@ -500,6 +501,8 @@ def end_voltage(res, name, end):
 def every_end(net):
     """(table, its results, end, its buses per row, the faulted buses per row) of every branch end."""
     for table, ends in ENDS.items():
+        if not len(net[table]):
+            continue
         res = net["res_%s_sc" % table]
         for end in ends:
             if len(res):
@@ -718,3 +721,252 @@ def test_the_current_sources_can_change_the_fault_kept():
     assert without.ikss1_from_ka.at[1] < 3.
     assert np.isclose(net.ikss1_from_ka.at[1], 1.2 * 600. / (np.sqrt(3) * 110.), rtol=1e-9, atol=0)
     assert np.allclose(net.ikss1_from_ka, net.ikss_from_ka, rtol=1e-9, atol=0)
+
+
+def grid_110kv(*levels, sn_mva=100.):
+    """A 110 kV grid at bus 0 and a bus per voltage level given, from bus 1."""
+    net = create_empty_network(sn_mva=sn_mva)
+    create_bus(net, 110.)
+    create_ext_grid(net, 0, s_sc_max_mva=2000., s_sc_min_mva=1500., rx_max=0.1, rx_min=0.1, x0x_max=1.5, r0x0_max=0.2,
+                    x0x_min=1.5, r0x0_min=0.2)
+    for vn_kv in levels:
+        create_bus(net, vn_kv)
+    return net
+
+
+def overhead_line(net, f, t, c0=0., **kwargs):
+    return create_line_from_parameters(net, f, t, 10., r_ohm_per_km=0.1, x_ohm_per_km=0.35, c_nf_per_km=0., max_i_ka=1.,
+                                       r0_ohm_per_km=0.3, x0_ohm_per_km=1.05, c0_nf_per_km=c0, endtemp_degree=80.,
+                                       **kwargs)
+
+
+def two_windings(net, hv, lv, vector_group, vn_lv_kv=None):
+    """A trafo of 40 MVA without zero-sequence magnetisation, at its buses' voltages but for vn_lv_kv."""
+    return create_transformer_from_parameters(
+        net, hv, lv, 40., net.bus.vn_kv[hv], vn_lv_kv or net.bus.vn_kv[lv], 0.5, 12., 0., 0.,
+        vector_group=vector_group, vk0_percent=12., vkr0_percent=0.5, mag0_percent=1e15, mag0_rx=0.,
+        si0_hv_partial=0.5)
+
+
+def three_windings(net, hv, mv, lv, vector_group, vn_mv_kv=None):
+    kv = net.bus.vn_kv
+    return create_transformer3w_from_parameters(
+        net, hv, mv, lv, vn_hv_kv=kv[hv], vn_mv_kv=vn_mv_kv or kv[mv], vn_lv_kv=kv[lv], sn_hv_mva=40., sn_mv_mva=40.,
+        sn_lv_mva=40., vk_hv_percent=10., vk_mv_percent=10., vk_lv_percent=10., vkr_hv_percent=0.5,
+        vkr_mv_percent=0.5, vkr_lv_percent=0.5, pfe_kw=0., i0_percent=0., vector_group=vector_group,
+        vk0_hv_percent=10., vk0_mv_percent=10., vk0_lv_percent=10., vkr0_hv_percent=0.5, vkr0_mv_percent=0.5,
+        vkr0_lv_percent=0.5)
+
+
+# each network, and its parts without a zero-sequence path to earth: {bus: V(0) there over that of a common point}
+def radial(vector_group):
+    """Two lines from the delta winding of the transformer, and a healthy feeder."""
+    if vector_group == "YNd":
+        net = grid_110kv(20., 20., 20., 20.)
+        two_windings(net, 0, 1, vector_group)
+    else:  # fed from the star of a Dyn, its delta at 220 kV
+        net = grid_110kv(220., 220., 220., 220.)
+        two_windings(net, 1, 0, vector_group)
+    for f, t in ((1, 2), (2, 3), (1, 4)):
+        overhead_line(net, f, t)
+    return net, [{1: 1., 2: 1., 3: 1., 4: 1.}]
+
+
+def meshed():
+    """A ring with an impedance in it and a bus-bus switch with impedance, behind a YNd."""
+    net = grid_110kv(20., 20., 20., 20., 20.)
+    two_windings(net, 0, 1, "YNd")
+    for f, t in ((1, 2), (2, 3), (3, 1), (3, 4)):
+        overhead_line(net, f, t)
+    create_impedance(net, 2, 4, rft_pu=0.1, xft_pu=0.4, rft0_pu=0.3, xft0_pu=1.2, rtf0_pu=0.3, xtf0_pu=1.2,
+                     sn_mva=100., gf0_pu=0., bf0_pu=0., gt0_pu=0., bt0_pu=0.)
+    create_switch(net, 4, 5, et="b", z_ohm=0.5)
+    return net, [{1: 1., 2: 1., 3: 1., 4: 1., 5: 1.}]
+
+
+def behind_a_three_winding_delta():
+    """Two parts: the lines of a YNynd's delta, and those of a YNd; the YNynd's star is earthed."""
+    net = grid_110kv(20., 10., 10., 10., 20., 20.)
+    three_windings(net, 0, 1, 2, "YNynd")
+    two_windings(net, 0, 5, "YNd")
+    for f, t in ((2, 3), (2, 4), (5, 6)):
+        overhead_line(net, f, t)
+    return net, [{2: 1., 3: 1., 4: 1.}, {5: 1., 6: 1.}]
+
+
+def two_stars(vn_lv_kv=10.5, parallel=None):
+    """A YNyn of 20/vn_lv_kv between lines at 20 and 10 kV, behind a YNd, with another of 20/parallel beside it."""
+    net = grid_110kv(20., 20., 10., 10.)
+    two_windings(net, 0, 1, "YNd")
+    for vn_kv in (vn_lv_kv, parallel):
+        if vn_kv is not None:
+            two_windings(net, 2, 3, "YNyn", vn_lv_kv=vn_kv)
+    overhead_line(net, 1, 2)
+    overhead_line(net, 3, 4)
+    return net, [{1: 1., 2: 1., 3: vn_lv_kv / 10., 4: vn_lv_kv / 10.}]
+
+
+def two_stars_of_a_trafo3w():
+    """A YNyny of 20/10.5/10 behind a YNd; its unearthed star leaves the line there a part of its own."""
+    net = grid_110kv(20., 10., 10., 10., 10.)
+    two_windings(net, 0, 1, "YNd")
+    three_windings(net, 1, 2, 3, "YNyny", vn_mv_kv=10.5)
+    overhead_line(net, 2, 4)
+    overhead_line(net, 3, 5)
+    return net, [{1: 1., 2: 1.05, 4: 1.05}, {3: 1., 5: 1.}]
+
+
+UNEARTHED = {"YNd": lambda: radial("YNd"), "Dyn": lambda: radial("Dyn"), "meshed": meshed,
+             "trafo3w delta and YNd": behind_a_three_winding_delta, "YNyn": two_stars,
+             "trafo3w YNyny": two_stars_of_a_trafo3w}
+UNEARTHED_NETWORKS = pytest.mark.parametrize("make", UNEARTHED.values(), ids=UNEARTHED)
+
+
+@UNEARTHED_NETWORKS
+@pytest.mark.parametrize("case, c", (("max", 1.1), ("min", 1.)))
+@pytest.mark.parametrize("inverse_y", (True, False))
+def test_no_zero_sequence_current_flows_where_nothing_earths_the_fault(make, case, c, inverse_y):
+    """
+    By hand: a "2ph-e" fault at each bus of a part with no path to earth is the "2ph" one, with V(2) = c / 2 there.
+    No zero-sequence current flows in the part, so that V(0) is c / 2 at the fault and, in its part, follows the
+    ratios from it; it is none in the other parts. The faulted phases are at earth, and phase a at 3/2 of c.
+    """
+    net, parts = make()
+    run(net, "2ph-e", case=case, inverse_y=inverse_y, bus=[b for part in parts for b in part])
+    two_phase = run(make()[0], "2ph", case=case, inverse_y=inverse_y, bus=[b for part in parts for b in part])
+    assert net.res_bus_sc.note.str.endswith("solved as a line-to-line fault").all()
+    part_of = {b: part for part in parts for b in part}
+    for table, res, end, buses, faults in every_end(net):
+        expected = [c / 2 * part_of[k].get(b, 0.) / part_of[k][k] for b, k in zip(buses, faults)]
+        v0 = res["vm0_%s_pu" % end] * np.exp(1j * np.deg2rad(res["va0_%s_degree" % end]))
+        assert np.allclose(v0, expected, rtol=0, atol=1e-9), (table, end)
+        assert np.allclose(res["ikss0_%s_ka" % end], 0, atol=1e-9), (table, end)
+        at_fault = buses == faults
+        for phase, voltage in (("a", 1.5 * c), ("b", 0.), ("c", 0.)):
+            assert np.allclose(res["vm_%s_%s_pu" % (phase, end)][at_fault], voltage, atol=1e-9)
+        for column in ("ikss1", "ikss2", "ikss_a", "ikss_b", "ikss_c"):
+            column = "%s_%s_ka" % (column, end)
+            assert np.allclose(res[column], two_phase["res_%s_sc" % table][column], rtol=1e-9, atol=1e-9)
+    if len(net.switch):
+        assert np.allclose(net.res_switch_sc.ikss0_ka, 0, atol=1e-9)
+
+
+@UNEARTHED_NETWORKS
+@pytest.mark.parametrize("return_all_currents", (True, False))
+@pytest.mark.parametrize("case", ("max", "min"))
+def test_pandapowers_branch_currents_are_those_of_the_two_phase_fault_where_nothing_earths_it(
+        make, return_all_currents, case):
+    """Also without sequence_results, and with the fault kept per end among those of every unearthed bus."""
+    buses = [b for part in make()[1] for b in part]
+    found, expected = (run(make()[0], fault, bus=buses, case=case, return_all_currents=return_all_currents,
+                           sequence_results=False) for fault in ("2ph-e", "2ph"))
+    for table in ("res_line_sc", "res_trafo_sc", "res_trafo3w_sc", "res_switch_sc"):
+        for column in found[table].columns.intersection(["ikss_ka", "ikss_from_ka", "ikss_to_ka", "ikss_hv_ka",
+                                                         "ikss_mv_ka", "ikss_lv_ka"]):
+            assert np.allclose(found[table][column], expected[table][column], rtol=1e-9, atol=1e-9), (table, column)
+
+
+@UNEARTHED_NETWORKS
+def test_one_fault_kept_per_end_is_one_of_the_faults_where_nothing_earths_them(make):
+    net = run(make()[0], "2ph-e", return_all_currents=False)
+    assert_one_fault_kept(net, run(make()[0], "2ph-e"))
+
+
+@UNEARTHED_NETWORKS
+@pytest.mark.parametrize("fault", FAULTS)
+@pytest.mark.parametrize("return_all_currents", (True, False))
+def test_no_result_depends_on_the_networks_base(make, fault, return_all_currents):
+    """What is written per unit to solve the network, such as 1 pu to earth where nothing earths it, is in no result."""
+    tables = []
+    for sn_mva in (1., 100.):
+        net = make()[0]
+        net.sn_mva = sn_mva
+        run(net, fault, return_all_currents=return_all_currents)
+        tables.append({**sc_tables(net), "res_ext_grid_sc": net.res_ext_grid_sc})
+    for table in tables[0]:
+        found, expected = (t[table].select_dtypes("number") for t in tables)
+        magnitudes = [column for column in found if not column.endswith("_degree")]
+        assert np.allclose(found[magnitudes], expected[magnitudes], rtol=1e-8, atol=1e-9, equal_nan=True), table
+
+
+@UNEARTHED_NETWORKS
+def test_a_very_weak_earthing_tends_to_none(make):
+    """Each part earthed through 1 Mohm, which the zero-sequence network holds as any earthing, at one bus."""
+    none, parts = make()
+    weak = make()[0]
+    for part in parts:
+        create_shunt(weak, max(part), q_mvar=0., rn_ohm=1e6)
+    buses = [b for part in parts for b in part]
+    run(none, "2ph-e", bus=buses)
+    run(weak, "2ph-e", bus=buses)
+    assert (weak.res_bus_sc.note == "").all()
+    for (table, found, end, _, _), (_, expected, _, _, _) in zip(every_end(none), every_end(weak)):
+        for column in ("ikss0_%s_ka", "ikss_a_%s_ka", "ikss_b_%s_ka", "ikss_c_%s_ka", "vm0_%s_pu", "vm_a_%s_pu",
+                       "vm_b_%s_pu", "vm_c_%s_pu"):
+            assert np.allclose(found[column % end], expected[column % end], rtol=0, atol=2e-4), (table, column % end)
+
+
+def test_a_part_the_lines_capacitance_earths_feeds_the_fault_by_it():
+    """By hand: a healthy feeder carries the current of its own capacitance at V(0), w C0 V(0), and it is not noted."""
+    net, _ = radial("YNd")
+    net.line["c0_nf_per_km"] = 250.
+    run(net, "2ph-e", bus=3)
+    assert net.res_bus_sc.note.at[3] == ""
+    feeder = net.res_line_sc.loc[(2, 3)]
+    by_hand = 2 * np.pi * 50 * 250e-9 * 10 * feeder.vm0_from_pu * 20 / np.sqrt(3)
+    assert feeder.vm0_from_pu > 0.5
+    # but for the line's own series impedance, w C0 X(0) / 4
+    assert np.isclose(feeder.ikss0_from_ka, by_hand, rtol=3e-3)
+
+
+@pytest.mark.parametrize("parallel", (10.5, 10.5 * (1 + 1e-6)), ids=("equal", "rounded"))
+def test_stars_in_parallel_of_equal_ratio_carry_no_zero_sequence_current(parallel):
+    """Equal but for the rounding of their data."""
+    net, (part,) = two_stars(parallel=parallel)
+    run(net, "2ph-e", bus=list(part))
+    for table, res, end, buses, faults in every_end(net):
+        expected = [0.55 * part.get(b, 0.) / part[k] for b, k in zip(buses, faults)]
+        assert np.allclose(res["vm0_%s_pu" % end], expected, rtol=0, atol=2e-6), (table, end)
+        assert np.allclose(res["ikss0_%s_ka" % end], 0, atol=2e-5), (table, end)
+
+
+@pytest.mark.parametrize("inverse_y", (True, False))
+def test_stars_in_parallel_of_different_ratio_leave_the_branches_of_their_part_not_computed(inverse_y):
+    """
+    No voltage leaves two windings in parallel of 20/10 and 20/10.5 kV without current: the zero sequence of a fault
+    in their part is NaN at its ends, never a number, and what holds it too. The positive and the negative
+    sequence, the ends outside the part and the faults outside it are computed.
+    """
+    net, (part,) = two_stars(vn_lv_kv=10., parallel=10.5)
+    run(net, "2ph-e", inverse_y=inverse_y)
+    two_phase = run(two_stars(vn_lv_kv=10., parallel=10.5)[0], "2ph", inverse_y=inverse_y)
+    for table, res, end, buses, faults in every_end(net):
+        unknown = np.isin(buses, list(part)) & np.isin(faults, list(part))
+        of_the_end = [column for column in res if "_%s_" % end in column]
+        holds_zero = [c for c in of_the_end if c.startswith(("ikss0", "va0", "vm0", "ikss_a", "ikss_b", "ikss_c", "vm_a",
+                                                             "vm_b", "vm_c", "va_a", "va_b", "va_c"))]
+        assert len(holds_zero) == 16
+        assert res.loc[unknown, holds_zero + ["ikss_%s_ka" % end]].isna().all(axis=None)
+        assert res.loc[~unknown, holds_zero + ["ikss_%s_ka" % end]].notna().all(axis=None)
+        for column in ("ikss1_%s_ka", "ikss2_%s_ka", "vm1_%s_pu", "vm2_%s_pu"):
+            assert np.allclose(res[column % end][unknown],
+                               two_phase["res_%s_sc" % table][column % end][unknown], rtol=1e-9, atol=1e-9)
+    assert net.res_line_sc.ikss_ka.isna().equals(net.res_line_sc.ikss_from_ka.isna())
+
+
+@pytest.mark.parametrize("sequence_results", (True, False))
+@pytest.mark.parametrize("case", ("max", "min"))
+def test_an_end_is_not_computed_where_one_of_the_faults_kept_is_not(sequence_results, case):
+    """The largest of several faults is not known where one of them is not; it is at the ends outside the part."""
+    net, _ = two_stars(vn_lv_kv=10., parallel=10.5)
+    run(net, "2ph-e", case=case, return_all_currents=False, sequence_results=sequence_results)
+    assert net.res_line_sc[["ikss_ka", "ikss_from_ka", "ikss_to_ka"]].isna().all(axis=None)
+    assert net.res_trafo_sc.ikss_lv_ka.isna().all()
+    assert net.res_trafo_sc.ikss_hv_ka.notna().tolist() == [True, False, False]
+    if sequence_results:
+        assert net.res_line_sc[["ikss0_from_ka", "ikss1_from_ka", "vm0_to_pu", "vm1_to_pu"]].isna().all(axis=None)
+        assert net.res_trafo_sc.ikss1_hv_ka.notna().tolist() == [True, False, False]
+
+    # a fault outside the part alone
+    run(net, "2ph-e", bus=0, case=case, return_all_currents=False, sequence_results=sequence_results)
+    assert net.res_line_sc.ikss_ka.notna().all()

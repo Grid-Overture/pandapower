@@ -6,6 +6,8 @@
 
 import warnings
 
+from collections import deque
+
 import numpy as np
 from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import connected_components
@@ -23,6 +25,9 @@ OPEN_BRANCH = 1e19
 # a connected part of the zero-sequence network whose admittance to earth is at most this share of
 # its largest admittance has no path to earth: its own rounding
 UNEARTHED_SHARE = 1e-9
+# the ratios of a loop's transformers agree within this, relative: the rounding of their rated voltages. Such a
+# loop's admittance to earth is about its own times the square of this, below UNEARTHED_SHARE
+RATIOS_AGREE = 1e-5
 # EARTH_PATH: what earths a connected part of the zero-sequence network (results.EARTH_PATHS)
 EQUIPMENT = 1  # an admittance to earth other than the lines' capacitance
 LINE_CAPACITANCE = 2  # the lines' capacitance (c0_nf_per_km) alone
@@ -78,7 +83,9 @@ def _calc_ybus_zero(net, ppci):
     as links of 1e-20, they would join a part of the network behind a delta winding to an earthed
     part, and leave its matrix singular in floating point. A connected part with no admittance to
     earth then has no zero-sequence path to earth (Z(0) infinite, internal "unearthed"); an
-    admittance to earth of 1 pu at its buses keeps Ybus solvable, and no fault there uses it.
+    admittance to earth of 1 pu at its buses keeps Ybus solvable for the other parts, and no result
+    reads it: the voltage of a fault there is the one that leaves the branches of the part without
+    current (internal "unearthed_voltage", _voltage_without_current).
 
     With sequence_results, internal "earth_path" tells whether the part of each bus keeps an admittance
     to earth without the lines' capacitance.
@@ -110,6 +117,45 @@ def _calc_ybus_zero(net, ppci):
         Ybus, _, _ = makeYbus(base, bus, branch)
     ppci["internal"]["Ybus"] = Ybus
     ppci["internal"]["unearthed"] = unearthed
+    if net["_options"]["fault"] == "2ph-e" and net["_options"]["branch_results"]:
+        ppci["internal"]["unearthed_voltage"] = _voltage_without_current(branch, unearthed)
+
+
+def _voltage_without_current(branch, unearthed):
+    """
+    (part, v) of every internal bus of a zero-sequence network: the number of its unearthed part (-1 in the others)
+    and the voltage there, per unit and up to a factor per part, that leaves every branch of the part without
+    current. With no admittance to earth, makeYbus's currents Ys (Vf / tap^2 - Vt / tap) and Ys (Vt - Vf / tap) are
+    none where Vt = Vf / tap, whatever the branch's impedance: the same per unit voltage across a line, and the
+    voltages of a transformer's windings at its rated ratio.
+
+    Where the ratios disagree around a loop by more than RATIOS_AGREE (transformers in parallel of different rated
+    ratio, both windings earthed), no voltage leaves its branches without current: v is NaN in the part.
+    """
+    n = len(unearthed)
+    part, v = np.full(n, -1), np.full(n, np.nan)
+    f, t = branch[:, F_BUS].real.astype(np.int64), branch[:, T_BUS].real.astype(np.int64)
+    inside = (branch[:, BR_STATUS].real > 0) & unearthed[f]
+    f, t, tap = f[inside], t[inside], branch[inside, TAP].real
+    tap = np.where(tap != 0, tap, 1.)
+    links = [[] for _ in range(n)]
+    for at_f, at_t, ratio in zip(f, t, tap):
+        links[at_f].append((at_t, 1. / ratio))
+        links[at_t].append((at_f, ratio))
+    for root in np.flatnonzero(unearthed):
+        if part[root] >= 0:
+            continue
+        part[root], v[root] = root, 1.
+        waiting = deque([root])
+        while waiting:
+            at = waiting.popleft()
+            for other, ratio in links[at]:
+                if part[other] < 0:
+                    part[other], v[other] = root, v[at] * ratio
+                    waiting.append(other)
+    disagree = np.abs(v[t] * tap - v[f]) > RATIOS_AGREE * np.abs(v[f])
+    v[np.isin(part, part[f[disagree]])] = np.nan
+    return part, v
 
 
 def _line_rows(net, ppci):
