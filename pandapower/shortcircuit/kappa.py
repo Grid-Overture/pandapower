@@ -12,7 +12,7 @@ from scipy.sparse.linalg import factorized
 from pandapower.pypower.idx_brch import F_BUS, T_BUS, BR_R, BR_X
 from pandapower.pypower.idx_bus import BUS_I, GS, BS, BASE_KV
 
-from pandapower.pypower.idx_bus_sc import KAPPA, R_EQUIV, X_EQUIV, GS_P, BS_P, K_G, GS_C, BS_C
+from pandapower.pypower.idx_bus_sc import KAPPA, R_EQUIV, X_EQUIV, GS_P, BS_P, GS_C, BS_C
 from pandapower.build_bus import _admittance_at_fc
 from pandapower.shortcircuit.impedance import _calc_ybus, _calc_zbus, _calc_rx
 
@@ -106,8 +106,9 @@ def nxgraph_from_ppc(net, ppc):
     vs_buses_pp = list(set(net["ext_grid"][net._is_elements["ext_grid"]].bus.values) |
                        set(net["gen"][net._is_elements["gen"]].bus))
     vs_buses = bus_lookup[vs_buses_pp]
-    gen_vs_buses = vs_buses[~np.isnan(ppc["bus"][vs_buses, K_G])]
-    non_gen_vs_buses = vs_buses[np.isnan(ppc["bus"][vs_buses, K_G])]
+    # GS_P marks the generator buses; K_G is NaN where a generator's data do not give it
+    gen_vs_buses = vs_buses[~np.isnan(ppc["bus"][vs_buses, GS_P])]
+    non_gen_vs_buses = vs_buses[np.isnan(ppc["bus"][vs_buses, GS_P])]
     if np.size(gen_vs_buses):
         z = 1 / (ppc["bus"][gen_vs_buses, GS_P] + ppc["bus"][gen_vs_buses, BS_P] * 1j)
         mg.add_edges_from(("earth", int(bus), {"r": z.real, "x": z.imag})

@@ -10,7 +10,7 @@ from pandapower.pypower.idx_brch_sc import IKSS_F, IKSS_T, IP_F, IP_T, ITH_F, IT
     VKSS_MAGN_F, VKSS_MAGN_T, VKSS_ANGLE_F, VKSS_ANGLE_T, IKSS_ANGLE_F, IKSS_ANGLE_T
 from pandapower.pypower.idx_bus_sc import IKSS1, IP, ITH, IKSS2, R_EQUIV_OHM, X_EQUIV_OHM, SKSS, IKSS_SEQ0, \
     PHI_IKSS_SEQ0_DEGREE, IKSS_SEQ1, PHI_IKSS_SEQ1_DEGREE, IKSS_SEQ2, PHI_IKSS_SEQ2_DEGREE, SC_NOTE, R_EQUIV, \
-    X_EQUIV, K_G, K_SG, EARTH_PATH
+    X_EQUIV, EARTH_PATH
 from pandapower.pypower.idx_bus import BUS_TYPE, BASE_KV, NONE
 from pandapower.results_branch import _copy_switch_results_from_branches
 from pandapower.results import BRANCH_RESULTS_KEYS
@@ -213,10 +213,13 @@ def _get_source_sequence_results(net, ppc, ppc_0, bus):
     the fault impedance and I the fault's currents (IKSS_SEQ0 to IKSS_SEQ2), as the branch ends take it
     (currents._calc_branch_sequences). Where a fault to earth is solved as "2ph", dV(0) = dV(2), as there.
 
-    The generators of a power station unit stand at its generator bus as pandapower solves a fault there: at K_G,S
-    Z_G (K_G,SO without on-load tap changer), the currents scaled by U_rG / Un, which gives IEC 60909-0:2016
-    eq. (35) and (40), I''kG = c U_rG / (sqrt(3) K_G,S Z_G), in "3ph" and "2ph"; at Z_G / K_SG in the faults to
-    earth, whose network takes the unit's K_SG.
+    The generators of a power station unit stand at its generator bus as pandapower solves a fault there: each at its
+    own K_G,S Z_G (K_G,SO without on-load tap changer), the currents scaled by U_rG / Un, which gives IEC
+    60909-0:2016 eq. (35) and (40), I''kG = c U_rG / (sqrt(3) K_G,S Z_G), in "3ph" and "2ph"; at K_S Z_G in the
+    faults to earth, whose network takes the unit's factor (ppc_conversion._add_gen_sc_z_kg_ks).
+
+    res_gen_sc.note tells the generators corrected as an equivalent generator, and those whose marked transformer
+    forms no power station unit with them (ppc_conversion._power_station_notes).
 
     NaN where the source is out of service or not a source of the case (a motor in case "min"), its bus is not
     faulted, or the fault there is not computed.
@@ -239,10 +242,6 @@ def _get_source_sequence_results(net, ppc, ppc_0, bus):
         note = rows[:, SC_NOTE]
         computed = np.isin(element.bus.values, bus) & np.isfinite(y1) & (rows[:, BUS_TYPE] != NONE) & \
             np.isin(note, (0, SOLVED_AS_2PH))
-        if table == "gen" and len(element):
-            k_sg = rows[:, K_SG]
-            unit = np.isfinite(k_sg)
-            y1[unit] /= (rows[unit, K_G] if fault in ("3ph", "2ph") else k_sg[unit])
 
         base_i = rows[:, BASE_KV] * np.sqrt(3) / base_mva
         z_fault = z_fault_ohm / (np.square(rows[:, BASE_KV]) / base_mva)
@@ -262,6 +261,7 @@ def _get_source_sequence_results(net, ppc, ppc_0, bus):
         currents = [np.where(computed, i, np.nan) for i in currents]
         net[res] = pd.concat([net[res], pd.DataFrame(_sequence_columns(None, currents), index=element.index)],
                              axis=1)
+    net.res_gen_sc["note"] = ppc.get("gen_notes", np.full(len(net.gen), "", dtype=object))
 
 
 def _get_line_results(net, ppc):

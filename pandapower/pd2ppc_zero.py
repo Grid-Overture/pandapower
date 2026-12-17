@@ -44,6 +44,7 @@ from pandapower.build_branch import (
     _calc_tap_from_dataframe,
     _transformer_correction_factor,
     _generator_correction_factor,
+    _power_station_units,
     _calc_nominal_ratio_from_dataframe,
     get_trafo_values,
     _trafo_df_from_trafo3w,
@@ -163,6 +164,9 @@ def _add_trafo_sc_impedance_zero(net, ppc, trafo_df=None, k_st=None):
     trafo_df["_ppc_idx"] = range(f, t)
     trafo_df["k_st"] = k_st[trafo_df["_ppc_idx"].values].real
     trafo_df = _with_zero_sequence_columns(net, trafo_df, "trafo")
+    if mode == "sc":
+        # the transformers K_T does not correct, as in the positive sequence
+        trafo_df = trafo_df.assign(power_station_unit=_power_station_units(net)[2]["trafo"])
 
     hv_bus = get_trafo_values(trafo_df, "hv_bus").astype(np.int64)
     lv_bus = get_trafo_values(trafo_df, "lv_bus").astype(np.int64)
@@ -281,7 +285,8 @@ def _add_trafo_sc_impedance_zero(net, ppc, trafo_df=None, k_st=None):
             tap_lv = np.square(vn_trafo_lv / vn_bus_lv) * (3 * net.sn_mva)
             tap_hv = np.square(vn_trafo_hv / vn_bus_hv) * (3 * net.sn_mva)
 
-        tap_corr = tap_hv if vector_group.lower() in ("ynd", "yny") else tap_lv
+        # per unit on the side of the earthed winding (a YNyn's T model on the low-voltage one)
+        tap_corr = tap_hv if vector_group.lower() in ("ynd", "yny", *ZIGZAG_HV) else tap_lv
         z_sc = vk0_percent / 100.0 / sn_trafo_mva * tap_corr
         r_sc = vkr0_percent / 100.0 / sn_trafo_mva * tap_corr
         z_sc = z_sc.astype(float)
@@ -307,29 +312,17 @@ def _add_trafo_sc_impedance_zero(net, ppc, trafo_df=None, k_st=None):
         if mode == "sc":  # or trafo_model == "pi":
             cmax = net._ppc["bus"][lv_buses_ppc, C_MAX]
             case = net._options["case"]
-            kt = _transformer_correction_factor(trafos, vk_percent, vkr_percent, sn_trafo_mva, cmax, case)
-            z0_k *= kt
+            kt = _transformer_correction_factor(power_station_unit, vk_percent, vkr_percent, sn_trafo_mva, cmax, case)
+            # K_T, or K_S or K_SO (K_ST) in a power station unit (IEC 60909-0:2016, 6.3.3 and 6.7)
+            z0_k *= kt * k_st_tr
 
-            # different formula must be applied for power station unit transformers:
-            # z_othv is for power station block unit transformer -> page 20 of IEC60909-4:2021 (example 4.4.2):
-            # todo: check if sn_mva must be included here?
-            vkx0_percent = np.sqrt(np.square(vk0_percent) - np.square(vkr0_percent))
-            z_othv = (
-                (vkr0_percent / 100 + 1j * vkx0_percent / 100)
-                * (np.square(vn_trafo_hv) / sn_trafo_mva)
-                / parallel
-            )
-            z0_k_psu = (z_othv * k_st_tr + 3 * zn_ohm) / ((vn_bus_hv**2) / net.sn_mva)
-            z0_k = np.where(power_station_unit, z0_k_psu, z0_k)
-
-        # Neutral earthing impedance for ordinary earthed-star transformers (not
-        # only power-station units): the single-phase earth-fault return current
-        # sees 3*Z_N, so add it in series with the zero-sequence impedance. The
-        # neutral sits on the earthed-star winding, so Z_N is referred to the
-        # per-unit base via that winding's bus voltage. Added after the IEC
-        # transformer correction factor kt (the NER is not part of the
-        # transformer impedance and must not be scaled by kt).
-        _zigzag = ("znyn", "znd", "zny", "zd")
+        # Neutral earthing impedance for earthed-star transformers: the
+        # single-phase earth-fault return current sees 3*Z_N, so add it in series
+        # with the zero-sequence impedance. The neutral sits on the earthed-star
+        # winding, so Z_N is referred to the per-unit base via that winding's bus
+        # voltage. Added after the IEC correction factors (the NER is not part of
+        # the transformer impedance and must not be scaled by them;
+        # IEC 60909-0:2016, 6.7.2, says it of K_SO).
         zn_pu = np.zeros(len(trafos), dtype=np.complex128)
         if np.any(np.abs(zn_ohm) > 0) and vector_group.lower() in EARTHED_NEUTRAL:
             vn_earth = vn_bus_hv if vector_group.lower() in EARTHED_HV else vn_bus_lv
@@ -337,8 +330,8 @@ def _add_trafo_sc_impedance_zero(net, ppc, trafo_df=None, k_st=None):
             # Ordinary earthed-star groups: add 3*Z_N in series with z0_k here.
             # Zigzag groups place 3*Z_N at the star-point node in their own branch
             # below (so z0_k stays the bare leakage for the si0 split).
-            if vector_group.lower() not in _zigzag:
-                z0_k = np.where(power_station_unit, z0_k, z0_k + zn_pu)
+            if vector_group.lower() not in ZIGZAG_HV:
+                z0_k = z0_k + zn_pu
 
         y0_k = 1 / z0_k  # adding admittance for "pi" model
         # y0_k = 1 / (z0_k * k_st_tr + 3j * z_n_ohm)  # adding admittance for "pi" model
@@ -451,7 +444,7 @@ def _add_trafo_sc_impedance_zero(net, ppc, trafo_df=None, k_st=None):
             base = 1. if mode == "sc" else ppc["baseMVA"]
             y_asym = (1.1547) * y * in_service.values * base * 2
 
-        elif vector_group.lower() in ("znyn", "znd", "zny", "zd"):
+        elif vector_group.lower() in ZIGZAG_HV:
             # Zigzag earthing transformer. The zigzag (ZN) winding presents a low
             # zero-sequence impedance as a SHUNT to ground at its (HV-side)
             # terminal, and -- per the IEC / PowerFactory transformer reference --
@@ -473,7 +466,7 @@ def _add_trafo_sc_impedance_zero(net, ppc, trafo_df=None, k_st=None):
             # primary being decoupled). A delta / unearthed-wye secondary (ZNd /
             # ZNy) has no LV zero-sequence path.
             if vector_group.lower() == "znyn":
-                z0_lv = z0_mag + (1.0 - si0_hv_partial) * z0_leak
+                z0_lv = (z0_mag + (1.0 - si0_hv_partial) * z0_leak) * tap_lv / tap_hv
                 # the star's own neutral impedance (rn_lv_ohm, xn_lv_ohm), 3 Z_N in series
                 z0_lv = z0_lv + 3 * zn_lv_ohm / ((vn_bus_lv ** 2) / net.sn_mva)
                 y_asym = in_service.values / z0_lv * 2 - y_sym
@@ -510,6 +503,8 @@ NEUTRAL_PER_WINDING = ("rn_hv_ohm", "xn_hv_ohm", "rn_lv_ohm", "xn_lv_ohm")
 # earthed winding is the high-voltage one (the others: the low-voltage one)
 EARTHED_NEUTRAL = ("dyn", "ynd", "yyn", "ynyn", "yny", "yzn", "znyn", "znd", "zny", "zd")
 EARTHED_HV = ("ynd", "yny", "ynyn", "znyn", "znd", "zny", "zd")
+# and of those, the ones whose high-voltage winding is a zigzag
+ZIGZAG_HV = ("znyn", "znd", "zny", "zd")
 
 
 def _neutral_per_winding(trafos, vector_group, zn_ohm):

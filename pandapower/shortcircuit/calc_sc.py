@@ -141,7 +141,10 @@ def calc_sc(net, bus=None,
             from its contribution. NaN where the source's bus is not faulted, the fault there is not
             computed, or the source is out of service or not one of the case (a motor in case "min").
             They are those of the equivalent voltage source: the current sources of sgen change them
-            only with a fault impedance, and that part is not held;
+            only with a fault impedance, and that part is not held. In res_gen_sc, a note says where the
+            generator takes the factor of the equivalent generator of its power station unit, where the
+            transformer it names or that is marked at its bus forms no unit with it, and where its K_G
+            is not calculated;
 
             and, with branch_results, res_line_sc, res_trafo_sc, res_trafo3w_sc, res_impedance_sc and
             res_switch_sc give at each end (from, to; hv, mv, lv; a switch's from its bus toward its

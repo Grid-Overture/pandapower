@@ -38,7 +38,7 @@ max_loading_percent**;float;:math:`>` 0;Maximum loading of the transformer with 
 df;float;1 :math:`\geq` df :math:`>` 0;derating factor: maximum current of transformer in relation to nominal current of transformer (from 0 to 1)
 in_service*;boolean;True / False;specifies if the transformer is in service
 oltc*;boolean;True / False; specifies if the transformer has an OLTC (short-circuit relevant)
-power_station_unit*;boolean;True / False; specifies if the transformer is part of a power_station_unit (short-circuit relevant)
+power_station_unit*;boolean;True / False; specifies if the transformer is the unit transformer of a power station unit (short-circuit relevant): it forms the unit with the generators at its low-voltage bus, unless they name another in power_station_trafo
 tap2_side****;string;"""hv"", ""lv""";defines if tap changer is at the high- or low voltage side
 tap2_neutral****;integer;;rated tap position
 tap2_min****;integer;;minimum tap position

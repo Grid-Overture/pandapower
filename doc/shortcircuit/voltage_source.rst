@@ -86,4 +86,47 @@ When calculating minimum short-circuit currents, the correction factors are 1 in
 sequence: :math:`K_G`, and also :math:`K_S` and :math:`K_{SO}` of the power station units with and without an on-load tap changer
 (IEC 60909-0:2016, 6.6.1, 6.7.1, 6.7.2 and 7.1.2). The parameters :math:`cos\_phi` and :math:`pg\_percent` are not needed there.
 
+.. _power_station_unit_sc:
+
+**Power station units**
+
+In a power station unit, :math:`K_S` (with an on-load tap changer, :code:`oltc`) or :math:`K_{SO}` (without) corrects the
+generator and its unit transformer as a whole, instead of :math:`K_G` and :math:`K_T` (IEC 60909-0:2016, 6.7). For a
+three-phase or a line-to-line fault at the generator's terminals, the generator is corrected with :math:`K_{G,S}` or
+:math:`K_{G,SO}` and the transformer is not (7.2.2 and 7.2.3).
+
+A unit is a two-winding transformer in service, with its buses in service, and all the generators in service at its low-voltage
+bus; buses joined by closed bus-bus switches count as one. A unit whose transformer is only switched off at its high-voltage side
+is still one. Either of the two marks is enough:
+
+- a generator there names the transformer in :code:`gen.power_station_trafo`, or
+- the transformer is marked :code:`trafo.power_station_unit`, and no generator there names a transformer.
+
+The standard gives the factors for one generator. Several generators of one unit take those of the equivalent generator, which
+is not a rule of the standard:
+
+.. math::
+
+    S_{rG} = \sum_i S_{rG,i} \qquad
+    x''_d = \frac{S_{rG}}{\sum_i S_{rG,i} / x''_{d,i}} \qquad
+    sin(\varphi_{rG}) = \frac{\sum_i S_{rG,i} \cdot sin(\varphi_{rG,i})}{S_{rG}}
+
+For a three-phase or a line-to-line fault at the terminals, each of them is corrected with its own :math:`K_{G,S}` or
+:math:`K_{G,SO}`.
+
+The marks form no unit, and :math:`K_G` and :math:`K_T` are applied apart, where
+
+- the transformer named does not exist,
+- the transformer named or marked is out of service, has its high-voltage bus out of service or is not joined to the generator's
+  bus at its low-voltage side,
+- the generators at the bus name different transformers, or generators at different buses name the same one,
+- two transformers at the bus are marked and no generator names one of them,
+- the generators have different :math:`vn\_kv`,
+- for the maximum short-circuit currents, they have different :math:`pg\_percent` or one has no :math:`cos\_phi`, or
+- the transformer has three windings.
+
+A warning says so, and with :code:`sequence_results=True` the column :code:`note` of :code:`net.res_gen_sc`. A transformer
+marked :code:`power_station_unit` with no synchronous generator at its low-voltage bus is the unit transformer of a wind power
+station, without :math:`K_T` (6.8.1).
+
 

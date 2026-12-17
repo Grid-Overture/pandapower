@@ -122,7 +122,7 @@ def test_kirchhoff_on_iec_tr_60909_4(fault, earthed):
             computed += 1
         else:
             for table, k in _sources_at(net, bus):
-                assert net["res_%s_sc" % table].loc[k].isna().all()
+                assert net["res_%s_sc" % table].loc[k].drop("note", errors="ignore").isna().all()
     assert computed == len(buses) if earthed or fault != "1ph" else computed == len(buses) - 2
 
 
@@ -243,8 +243,8 @@ def test_not_computed():
     net = _radial()
     net.gen.loc[1, "in_service"] = False
     calc_sc(net, bus=[0, 2], fault="3ph", case="min", sequence_results=True)
-    assert net.res_gen_sc.loc[0].isna().all()  # its bus is not faulted
-    assert net.res_gen_sc.loc[1].isna().all()  # out of service
+    assert net.res_gen_sc.loc[0].drop("note").isna().all()  # its bus is not faulted
+    assert net.res_gen_sc.loc[1].drop("note").isna().all()  # out of service
     assert net.res_motor_sc.loc[0].isna().all()  # no source in case "min"
     assert net.res_ext_grid_sc.loc[0].notna().all()
     assert set(SOURCE_COLUMNS) <= set(net.res_gen_sc.columns)
@@ -252,7 +252,7 @@ def test_not_computed():
     net = _radial()
     net.bus.loc[2, "in_service"] = False
     calc_sc(net, fault="2ph", sequence_results=True)
-    assert net.res_gen_sc.loc[1].isna().all()
+    assert net.res_gen_sc.loc[1].drop("note").isna().all()
     assert net.res_motor_sc.loc[0].isna().all()
     assert net.res_gen_sc.loc[0].notna().all()
 
@@ -281,4 +281,4 @@ def test_without_sequence_results_the_tables_are_pandapowers():
     assert list(net.res_sgen_sc.columns) == []
     pd.testing.assert_frame_equal(net.res_bus_sc[plain.columns], plain)
     for table in SOURCE_TABLES:
-        assert list(net["res_%s_sc" % table].columns) == SOURCE_COLUMNS
+        assert list(net["res_%s_sc" % table].columns) == SOURCE_COLUMNS + (["note"] if table == "gen" else [])

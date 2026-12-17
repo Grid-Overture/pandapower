@@ -12,7 +12,8 @@ The zero-sequence network of the faults to earth, against IEC 60909-0:2016 worke
   3 Z_N to earth, and both add to an external grid on the same bus;
 - each transformer takes its own vk0_percent and vkr0_percent, or its own vk_percent and
   vkr_percent where they are 0, whatever the other transformers of its vector group have;
-- the neutral impedance of each winding of a two-winding transformer;
+- the neutral impedance of each winding of a two-winding transformer, and each winding's leakage on its own side
+  off the rated ratio, in a power station unit or not;
 - a transformer with a zigzag winding earths only the buses it is connected to, and no vector group's
   faults to earth depend on net.sn_mva;
 - zero-sequence data missing, or a zero-sequence impedance of zero, leave every fault to earth of
@@ -295,6 +296,52 @@ def test_a_neutral_impedance_per_winding_is_the_one_neutral_impedance_it_folds_t
     pd.testing.assert_frame_equal(found[0], found[1], rtol=1e-12)
     # and the neutral impedance does change the result
     assert not np.allclose(found[0].ikss_ka, found[2].ikss_ka, rtol=1e-6, atol=0)
+
+
+# a YNyn's and a Yzn's 3 Z_N is split with the leakage between the windings: without it only
+@pytest.mark.parametrize("vector_group, neutral", [
+    *((group, False) for group in ("YNd", "Dyn", "YNyn", "ZNd", "ZNy", "ZNyn", "Yzn")),
+    *((group, True) for group in ("YNd", "Dyn", "ZNd", "ZNy", "ZNyn"))])
+@pytest.mark.parametrize("unit", [False, True])
+@pytest.mark.parametrize("case", ["max", "min"])
+def test_a_transformers_z0_by_hand_off_its_rated_ratio(vector_group, case, unit, neutral):
+    """
+    A 120/21 kV transformer between networks of 110 and 20 kV: each winding's leakage and its 3 Z_N on its own side,
+    the leakage with K_T or, in a power station unit, K_SO (IEC 60909-0:2016, eq. 24), neither of them on 3 Z_N.
+    """
+    net = create_empty_network(sn_mva=10)
+    hv, lv = create_bus(net, 110), create_bus(net, 20)
+    grid(net, hv)
+    trafo(net, hv, lv, vector_group, vn_lv_kv=21, oltc=False, pt_percent=0., power_station_unit=unit,
+          **({**HV_NEUTRAL, **LV_NEUTRAL} if neutral else {}))
+    net.trafo["vn_hv_kv"] = 120.
+    machine(net, lv, power_station_trafo=0 if unit else np.nan)
+    calc_sc(net, fault="1ph", case=case, inverse_y=False)
+
+    c = C_MAX if case == "max" else 1.
+    k = 1.
+    if case == "max":
+        k = 110. / 20. * 21. / 120. * k_g() if unit else k_t()
+    z_hv, z_lv = (k * trafo_z0(vn_kv, case="min") for vn_kv in (120., 21.))
+    z_mag = 0.11j * 120. ** 2 / 40.  # vk0_percent x mag0_percent, without a factor
+    zn_hv, zn_lv = (3 * complex(*n.values()) if neutral else 0. for n in (HV_NEUTRAL, LV_NEUTRAL))
+    z_grid = grid_impedances(c, s_sc_mva=2000. if case == "max" else 1500.)[1]
+    ratio = (120. / 21.) ** 2
+
+    def with_grid(z):
+        return 1 / (1 / z_grid + 1 / z)
+
+    star = (0.1 * z_hv + z_mag) / ratio + zn_lv
+    at_hv = {"YNd": z_hv + zn_hv, "YNyn": 0.9 * z_hv + z_mag, "ZNd": 0.9 * z_hv + zn_hv, "ZNy": 0.9 * z_hv + zn_hv,
+             "ZNyn": 0.9 * z_hv + zn_hv}
+    at_lv = {"Dyn": z_lv + zn_lv, "ZNyn": star, "Yzn": star / 1.1547,
+             "YNyn": (0.1 * z_hv + 1 / (1 / z_mag + 1 / (0.9 * z_hv + z_grid))) / ratio}
+    for bus, expected in ((hv, with_grid(at_hv[vector_group]) if vector_group in at_hv else z_grid),
+                          (lv, at_lv.get(vector_group))):
+        if expected is None:
+            assert net.res_bus_sc.rk0_ohm.at[bus] == np.inf
+        else:
+            assert np.isclose(zero_impedance(net.res_bus_sc.loc[bus]), expected, rtol=1e-10, atol=0)
 
 
 def feeder():
