@@ -1142,10 +1142,19 @@ def _add_load_sc_impedances_ppc(net, ppc):
         _add_admittance_at_fc(ppc, element_buses_ppc, y_element_pu * baseMVA)
 
 
+def _is_low_voltage(vn_kv):
+    """
+    Where a voltage in kV is low voltage in the short circuit: "Low voltage 100 V to 1 000 V", "High voltage >1 kV to
+    230 kV" (IEC 60909-0:2016, Table 1). 1 kV is low voltage, also where the arithmetic that gave it left it a
+    rounding above 1 (2.2 - 1.2 is 1.0000000000000002), which would change the voltage factor c: hence the 1e-9 kV.
+    """
+    return vn_kv <= 1. + 1e-9
+
+
 def _add_c_to_ppc(net, ppc):
     ppc["bus"][:, C_MAX] = 1.1
     ppc["bus"][:, C_MIN] = 1.
-    lv_buses = np.nonzero(ppc["bus"][:, BASE_KV] < 1.)
+    lv_buses = np.nonzero(_is_low_voltage(ppc["bus"][:, BASE_KV]))
     if len(lv_buses) > 0:
         lv_tol_percent = net["_options"]["lv_tol_percent"]
         if lv_tol_percent == 10:
