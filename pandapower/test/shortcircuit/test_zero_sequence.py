@@ -12,8 +12,9 @@ The zero-sequence network of the faults to earth, against IEC 60909-0:2016 worke
   3 Z_N to earth, and both add to an external grid on the same bus;
 - each transformer takes its own vk0_percent and vkr0_percent, or its own vk_percent and
   vkr_percent where they are 0, whatever the other transformers of its vector group have;
-- the neutral impedance of each winding of a two-winding transformer, and each winding's leakage on its own side
-  off the rated ratio, in a power station unit or not;
+- the neutral impedance of each winding of a two-winding transformer is whole in its own leg, whatever share of the
+  leakage si0_hv_partial gives it, and each winding's leakage on its own side off the rated ratio, in a power
+  station unit or not;
 - a transformer with a zigzag winding earths only the buses it is connected to, and no vector group's
   faults to earth depend on net.sn_mva;
 - zero-sequence data missing, or a zero-sequence impedance of zero, leave every fault to earth of
@@ -31,6 +32,7 @@ The zero-sequence network of the faults to earth, against IEC 60909-0:2016 worke
 
 from copy import deepcopy
 import importlib
+from itertools import product
 
 import numpy as np
 import pandas as pd
@@ -263,45 +265,160 @@ HV_NEUTRAL = {"rn_hv_ohm": 3., "xn_hv_ohm": 20.}
 LV_NEUTRAL = {"rn_lv_ohm": 0.5, "xn_lv_ohm": 2.}
 
 
-def neutral_cases():
-    """Every group with its earthed winding's neutral, and with the other winding's given as well."""
-    for vector_group, winding in EARTHED_WINDING.items():
-        own = {"hv": HV_NEUTRAL, "lv": LV_NEUTRAL, "both": {**HV_NEUTRAL, **LV_NEUTRAL}}[winding]
-        yield vector_group, own
-        if winding == "hv" and vector_group != "ZNyn":  # a ZNyn's star takes its own, tested apart
-            yield vector_group, {**own, "rn_lv_ohm": 9., "xn_lv_ohm": 9.}
-        elif winding == "lv":
-            yield vector_group, {**own, "rn_hv_ohm": 9., "xn_hv_ohm": 9.}
+def neutral_impedances(neutral):
+    """Z_N of the high-voltage and of the low-voltage winding, in ohms."""
+    return (complex(neutral.get("rn_hv_ohm", 0.), neutral.get("xn_hv_ohm", 0.)),
+            complex(neutral.get("rn_lv_ohm", 0.), neutral.get("xn_lv_ohm", 0.)))
 
 
-@pytest.mark.parametrize("vector_group, neutral", list(neutral_cases()))
-def test_a_neutral_impedance_per_winding_is_the_one_neutral_impedance_it_folds_to(vector_group, neutral):
+def transformers_between_grids(vector_group, neutral):
     """
-    The neutral impedance of the earthed winding; a YNyn's two in series on the high-voltage side,
-    the low-voltage one referred by the rated ratio, as pandapower takes rn_ohm and xn_ohm.
+    A network of separate parts, each a transformer between a 110 kV and a 20 kV external grid with its own
+    si0_hv_partial and rated voltages, and [(si0_hv_partial, vn_hv_kv, vn_lv_kv)] of each.
     """
-    ratio = (110. / 20.) ** 2
-    hv = complex(neutral.get("rn_hv_ohm", 0.), neutral.get("xn_hv_ohm", 0.))
-    lv = complex(neutral.get("rn_lv_ohm", 0.), neutral.get("xn_lv_ohm", 0.))
-    folded = {"hv": hv, "lv": lv, "both": hv + lv * ratio}[EARTHED_WINDING[vector_group]]
+    parts = [(si0, *vn_kv) for si0 in (0., 0.1, 0.5, 0.9, 1.) for vn_kv in ((110., 20.), (120., 21.))
+             # a zigzag winding without leakage nor neutral impedance is not computed
+             if si0 or not vector_group.startswith("Z") or "xn_hv_ohm" in neutral]
+    net = create_empty_network(sn_mva=10)
+    for _, _, vn_lv_kv in parts:
+        hv, lv = create_bus(net, 110), create_bus(net, 20)
+        grid(net, hv)
+        grid(net, lv, s_sc_mva=300.)
+        trafo(net, hv, lv, vector_group, vn_lv_kv=vn_lv_kv, **neutral)
+    net.trafo["si0_hv_partial"] = [p[0] for p in parts]
+    net.trafo["vn_hv_kv"] = [p[1] for p in parts]
+    return net, parts
+
+
+def by_hand(vector_group, neutral, case, si0_hv_partial, vn_hv_kv, vn_lv_kv):
+    """
+    One part of transformers_between_grids: for each side, in ohms there, Z(1) and Z(0) of its bus, Z(0) of its
+    external grid, Z(0) of the transformer with the other grid behind it, and how much of the zero-sequence current
+    that enters the transformer there leaves it at the other end.
+    """
+    c, s_sc = (C_MAX, 1.) if case == "max" else (1., 0.75)
+    ratio = vn_hv_kv / vn_lv_kv
+    # everything at the low-voltage side
+    (grid1_hv, grid0_hv), (grid1_lv, grid0_lv) = (
+        grid_impedances(c, s_sc_mva=s_sc * s, vn_kv=vn_kv) for s, vn_kv in ((2000., 110.), (300., 20.)))
+    grid1_hv, grid0_hv = grid1_hv / ratio ** 2, grid0_hv / ratio ** 2
+    z1 = trafo_z0(vn_lv_kv, vk0_percent=12., case=case)
+    leakage = trafo_z0(vn_lv_kv, case=case)
+    star = 0.11j * vn_lv_kv ** 2 / 40.  # vk0_percent x mag0_percent, without K_T
+    zn_hv, zn_lv = neutral_impedances(neutral)
+    zn_hv, zn_lv = 3 * zn_hv / ratio ** 2, 3 * zn_lv
+    hv_leg, lv_leg = si0_hv_partial * leakage + zn_hv, (1 - si0_hv_partial) * leakage + zn_lv
+    through = {"hv": 0., "lv": 0.}
+    if vector_group == "YNyn":
+        at_hv = hv_leg + parallel(star, lv_leg + grid0_lv)
+        at_lv = lv_leg + parallel(star, hv_leg + grid0_hv)
+        through = {"hv": star / (star + lv_leg + grid0_lv) * ratio, "lv": star / (star + hv_leg + grid0_hv) / ratio}
+    else:
+        at_hv = {"YNd": leakage + zn_hv, "YNy": leakage + star + zn_hv}.get(
+            vector_group, hv_leg if vector_group.startswith("Z") else np.inf)
+        at_lv = {"Dyn": leakage + zn_lv, "Yyn": leakage + star + zn_lv, "ZNyn": lv_leg + star,
+                 "Yzn": ((1 - si0_hv_partial) * leakage + star) / 1.1547 + zn_lv}.get(vector_group, np.inf)
+    found = {}
+    for side, grid1, beyond1, grid0, at, scale in (("hv", grid1_hv, grid1_lv, grid0_hv, at_hv, ratio ** 2),
+                                                   ("lv", grid1_lv, grid1_hv, grid0_lv, at_lv, 1.)):
+        z0 = grid0 if at == np.inf else parallel(grid0, at)
+        found[side] = (parallel(grid1, z1 + beyond1) * scale, z0 * scale, grid0 * scale,
+                       at if at == np.inf else at * scale, through[side])
+    return found
+
+
+@pytest.mark.parametrize("inverse_y", [True, False])
+@pytest.mark.parametrize("case", ["max", "min"])
+@pytest.mark.parametrize("neutral", [HV_NEUTRAL, LV_NEUTRAL, {**HV_NEUTRAL, **LV_NEUTRAL}], ids=["hv", "lv", "both"])
+@pytest.mark.parametrize("vector_group", list(EARTHED_WINDING))
+def test_each_windings_neutral_impedance_is_whole_in_its_own_leg(vector_group, neutral, case, inverse_y):
+    """
+    Z(0) and the currents of the faults to earth at both sides. A neutral impedance given for a winding without an
+    earthed neutral changes nothing.
+    """
+    net, parts = transformers_between_grids(vector_group, neutral)
+    hand = [by_hand(vector_group, neutral, case, *part)[side] for part in parts for side in ("hv", "lv")]
+    z1, z0 = (np.array([h[k] for h in hand]) for k in (0, 1))
+    source = (C_MAX if case == "max" else 1.) * net.bus.vn_kv.values / SQRT3
+
+    calc_sc(net, fault="1ph", case=case, inverse_y=inverse_y, sequence_results=True)
+    np.testing.assert_allclose(net.res_bus_sc.rk0_ohm + 1j * net.res_bus_sc.xk0_ohm, z0, rtol=1e-9)
+    np.testing.assert_allclose(net.res_bus_sc.ikss_ka, 3 * source / abs(2 * z1 + z0), rtol=1e-9)
+
+    calc_sc(net, fault="2ph-e", case=case, inverse_y=inverse_y, sequence_results=True)
+    i0, i1, i2 = (source * z / (z1 * (z1 + 2 * z0)) for z in (-z1, z1 + z0, -z0))
+    a = np.exp(2j * np.pi / 3)
+    np.testing.assert_allclose(net.res_bus_sc.ike_ka, abs(3 * i0), rtol=1e-9)
+    np.testing.assert_allclose(net.res_bus_sc.ikss_b_ka, abs(i0 + a ** 2 * i1 + a * i2), rtol=1e-9)
+    np.testing.assert_allclose(net.res_bus_sc.ikss_c_ka, abs(i0 + a * i1 + a ** 2 * i2), rtol=1e-9)
+
+
+@pytest.mark.parametrize("inverse_y", [True, False])
+@pytest.mark.parametrize("case", ["max", "min"])
+@pytest.mark.parametrize("fault", ["1ph", "2ph-e"])
+@pytest.mark.parametrize("vector_group", list(EARTHED_WINDING))
+def test_the_branch_ends_hold_each_windings_neutral_impedance(vector_group, fault, case, inverse_y):
+    # I(0) into the transformer and V(0) at both its ends, from the fault's I(0) by the current divider of the T model
+    neutral = {**HV_NEUTRAL, **LV_NEUTRAL}
+    net, parts = transformers_between_grids(vector_group, neutral)
+    calc_sc(net, fault=fault, case=case, inverse_y=inverse_y, sequence_results=True, branch_results=True,
+            return_all_currents=True)
+
+    def phasor(row, magnitude, angle):
+        return row[magnitude] * np.exp(1j * np.deg2rad(row[angle]))
+
+    for k, part in enumerate(parts):
+        hand = by_hand(vector_group, neutral, case, *part)
+        for (near, vn_near), (far, vn_far) in ((("hv", 110.), ("lv", 20.)), (("lv", 20.), ("hv", 110.))):
+            bus = net.trafo.at[k, near + "_bus"]
+            _, z0, grid0, at, through = hand[near]
+            fault_i0 = phasor(net.res_bus_sc.loc[bus], "ikss0_ka", "ikss0_degree")
+            into = 0. if at == np.inf else -fault_i0 * grid0 / (grid0 + at)
+            out = into * through
+            row = net.res_trafo_sc.loc[(k, bus)]
+            for side, vn_kv, i0, v0 in ((near, vn_near, into, -fault_i0 * z0), (far, vn_far, -out, out * hand[far][2])):
+                assert abs(phasor(row, "ikss0_%s_ka" % side, "ikss0_%s_degree" % side) - i0) <= 1e-9 * abs(fault_i0)
+                found = phasor(row, "vm0_%s_pu" % side, "va0_%s_degree" % side) * vn_kv / SQRT3
+                assert abs(found - v0) <= 1e-9 * vn_kv
+
+
+# a Yyn's in the "t" model is not whole: its formula there is not its T model, without a neutral impedance either
+@pytest.mark.parametrize("vector_group, side, trafo_model", [
+    (group, side, model) for group, winding in EARTHED_WINDING.items() for side in ("hv", "lv") for model in ("t", "pi")
+    if (winding in (side, "both") or group == "ZNyn") and (group, model) != ("Yyn", "t")])
+@pytest.mark.parametrize("si0_hv_partial", [0.1, 0.9])
+def test_a_neutral_impedance_adds_three_times_itself_at_a_tap_in_both_transformer_models(
+        vector_group, side, trafo_model, si0_hv_partial):
+    """The superposition method, which takes the transformer model and the taps of the power flow."""
+    to_earth = []
+    for neutral in ({}, HV_NEUTRAL if side == "hv" else LV_NEUTRAL):
+        net, buses = between_two_grids(vector_group, ("lv" if side == "hv" else "hv") + " switch open", **neutral)
+        net.trafo["si0_hv_partial"] = si0_hv_partial
+        net.trafo["tap_side"], net.trafo["tap_changer_type"] = "hv", "Ratio"
+        net.trafo["tap_neutral"], net.trafo["tap_pos"], net.trafo["tap_step_percent"] = 0, 5, 1.5
+        runpp(net, trafo_model=trafo_model)
+        calc_sc(net, fault="1ph", case="max", use_pre_fault_voltage=True, sequence_results=True)
+        z0_grid = grid_impedances(C_MAX, vn_kv=110. if side == "hv" else 20.)[1]
+        to_earth.append(1 / (1 / zero_impedance(net.res_bus_sc.loc[buses[side]]) - 1 / z0_grid))
+    expected = 3 * neutral_impedances(neutral)[0 if side == "hv" else 1]
+    assert to_earth[1] - to_earth[0] == pytest.approx(expected, rel=1e-7)
+
+
+@pytest.mark.parametrize("vector_group", list(EARTHED_WINDING))
+def test_one_neutral_impedance_is_the_earthed_windings_and_the_high_voltage_ones_where_both_are(vector_group):
+    # rn_ohm and xn_ohm, pandapower's own columns: with both neutrals earthed, the low-voltage one is so solidly
+    side = "lv" if EARTHED_WINDING[vector_group] == "lv" else "hv"
     found = []
-    for columns in (neutral, {"rn_ohm": folded.real, "xn_ohm": folded.imag}, {}):
-        net = create_empty_network(sn_mva=10)
-        b = [create_bus(net, 110), create_bus(net, 20)]
-        grid(net, b[0])
-        grid(net, b[1], s_sc_mva=300.)
-        trafo(net, b[0], b[1], vector_group, **columns)
-        calc_sc(net, fault="1ph", case="max", inverse_y=False)
-        found.append(net.res_bus_sc[["rk0_ohm", "xk0_ohm", "ikss_ka"]])
-    pd.testing.assert_frame_equal(found[0], found[1], rtol=1e-12)
-    # and the neutral impedance does change the result
+    for neutral in ({"rn_ohm": 3., "xn_ohm": 20.}, {"rn_%s_ohm" % side: 3., "xn_%s_ohm" % side: 20.}, {}):
+        net, _ = between_two_grids(vector_group, **neutral)
+        calc_sc(net, fault="1ph", case="max")
+        found.append(net.res_bus_sc)
+    pd.testing.assert_frame_equal(found[0], found[1])
     assert not np.allclose(found[0].ikss_ka, found[2].ikss_ka, rtol=1e-6, atol=0)
 
 
-# a YNyn's and a Yzn's 3 Z_N is split with the leakage between the windings: without it only
-@pytest.mark.parametrize("vector_group, neutral", [
-    *((group, False) for group in ("YNd", "Dyn", "YNyn", "ZNd", "ZNy", "ZNyn", "Yzn")),
-    *((group, True) for group in ("YNd", "Dyn", "ZNd", "ZNy", "ZNyn"))])
+@pytest.mark.parametrize("neutral", [False, True])
+@pytest.mark.parametrize("vector_group", ["YNd", "Dyn", "YNyn", "ZNd", "ZNy", "ZNyn", "Yzn"])
 @pytest.mark.parametrize("unit", [False, True])
 @pytest.mark.parametrize("case", ["max", "min"])
 def test_a_transformers_z0_by_hand_off_its_rated_ratio(vector_group, case, unit, neutral):
@@ -331,11 +448,11 @@ def test_a_transformers_z0_by_hand_off_its_rated_ratio(vector_group, case, unit,
     def with_grid(z):
         return 1 / (1 / z_grid + 1 / z)
 
-    star = (0.1 * z_hv + z_mag) / ratio + zn_lv
-    at_hv = {"YNd": z_hv + zn_hv, "YNyn": 0.9 * z_hv + z_mag, "ZNd": 0.9 * z_hv + zn_hv, "ZNy": 0.9 * z_hv + zn_hv,
-             "ZNyn": 0.9 * z_hv + zn_hv}
-    at_lv = {"Dyn": z_lv + zn_lv, "ZNyn": star, "Yzn": star / 1.1547,
-             "YNyn": (0.1 * z_hv + 1 / (1 / z_mag + 1 / (0.9 * z_hv + z_grid))) / ratio}
+    star = (0.1 * z_hv + z_mag) / ratio
+    at_hv = {"YNd": z_hv + zn_hv, "YNyn": 0.9 * z_hv + zn_hv + z_mag, "ZNd": 0.9 * z_hv + zn_hv,
+             "ZNy": 0.9 * z_hv + zn_hv, "ZNyn": 0.9 * z_hv + zn_hv}
+    at_lv = {"Dyn": z_lv + zn_lv, "ZNyn": star + zn_lv, "Yzn": star / 1.1547 + zn_lv,
+             "YNyn": (0.1 * z_hv + 1 / (1 / z_mag + 1 / (0.9 * z_hv + zn_hv + z_grid))) / ratio + zn_lv}
     for bus, expected in ((hv, with_grid(at_hv[vector_group]) if vector_group in at_hv else z_grid),
                           (lv, at_lv.get(vector_group))):
         if expected is None:
@@ -697,8 +814,12 @@ def parallel(a, b):
 LIMITS = [(0., 0.9), (100., 0.), (100., 1.)]
 
 
-@pytest.mark.parametrize("neutral", [{}, {"rn_ohm": 1., "xn_ohm": 2.}])
-@pytest.mark.parametrize("mag0_percent, si0_hv_partial", [(100., 0.9), *LIMITS])
+# with mag0_percent of 0 too, the leg without leakage has to have a neutral impedance
+@pytest.mark.parametrize("neutral, mag0_percent, si0_hv_partial", [
+    *(({}, *limit) for limit in ((100., 0.9), *LIMITS)),
+    *((HV_NEUTRAL, *limit) for limit in ((100., 0.9), *LIMITS, (0., 0.))),
+    *((LV_NEUTRAL, *limit) for limit in ((100., 0.9), *LIMITS, (0., 1.))),
+    *(({**HV_NEUTRAL, **LV_NEUTRAL}, *limit) for limit in ((100., 0.9), *LIMITS, (0., 0.), (0., 1.)))])
 @pytest.mark.parametrize("state", ["connected", "hv switch open", "lv switch open"])
 @pytest.mark.parametrize("fault", ["1ph", "2ph-e"])
 def test_a_ynyn_transformer_at_the_limits_of_its_magnetizing_data_is_its_t_model(
@@ -706,10 +827,12 @@ def test_a_ynyn_transformer_at_the_limits_of_its_magnetizing_data_is_its_t_model
     net, buses = between_two_grids("YNyn", state, **neutral)
     net.trafo["mag0_percent"], net.trafo["si0_hv_partial"] = mag0_percent, si0_hv_partial
     calc_sc(net, fault=fault, case="max", inverse_y=False, sequence_results=True)
-    # the T in ohms at 110 kV: the leakage with K_T and 3 Z_N between the two legs, the star's impedance without
+    # the T in ohms at 110 kV: the leakage with K_T between the two legs, each with its winding's 3 Z_N whole, and the
+    # star's impedance without K_T
     to_lv = (20. / 110.) ** 2
-    leakage = trafo_z0(110.) + 3 * complex(*neutral.values() or (0., 0.))
-    hv_leg, lv_leg = si0_hv_partial * leakage, (1 - si0_hv_partial) * leakage
+    zn_hv, zn_lv = neutral_impedances(neutral)
+    hv_leg = si0_hv_partial * trafo_z0(110.) + 3 * zn_hv
+    lv_leg = (1 - si0_hv_partial) * trafo_z0(110.) + 3 * zn_lv / to_lv
     star = mag0_percent / 100 * 0.11j * 110. ** 2 / 40.
     grids = {"hv": grid_impedances(C_MAX)[1], "lv": grid_impedances(C_MAX, vn_kv=20.)[1] / to_lv}
     if state == "connected":
@@ -726,14 +849,19 @@ def test_a_ynyn_transformer_at_the_limits_of_its_magnetizing_data_is_its_t_model
         assert res.note == ""
 
 
-@pytest.mark.parametrize("mag0_percent, si0_hv_partial", [(100., 0.9), *LIMITS, (0., 0.)])
+@pytest.mark.parametrize("neutral, mag0_percent, si0_hv_partial", [
+    (neutral, *limit) for neutral in ({}, LV_NEUTRAL)
+    for limit in ((100., 0.9), *LIMITS, (0., 0.), *([(0., 1.)] if neutral else []))])
 @pytest.mark.parametrize("fault", ["1ph", "2ph-e"])
-def test_a_yzn_transformer_at_the_limits_of_its_magnetizing_data_is_its_t_model(fault, mag0_percent, si0_hv_partial):
-    net, buses = between_two_grids("Yzn")
+def test_a_yzn_transformer_at_the_limits_of_its_magnetizing_data_is_its_t_model(
+        fault, neutral, mag0_percent, si0_hv_partial):
+    net, buses = between_two_grids("Yzn", **neutral)
     net.trafo["mag0_percent"], net.trafo["si0_hv_partial"] = mag0_percent, si0_hv_partial
     calc_sc(net, fault=fault, case="max", inverse_y=False, sequence_results=True)
-    # its lv leg in series with the star's impedance, with pandapower's factor 1.1547 on the admittance
-    to_earth = ((1 - si0_hv_partial) * trafo_z0(20.) + mag0_percent / 100 * 0.11j * 20. ** 2 / 40.) / 1.1547
+    # its lv leg in series with the star's impedance, with pandapower's factor 1.1547 on the admittance, and 3 Z_N
+    # without it
+    to_earth = ((1 - si0_hv_partial) * trafo_z0(20.) + mag0_percent / 100 * 0.11j * 20. ** 2 / 40.) / 1.1547 + \
+        3 * neutral_impedances(neutral)[1]
     hv, lv = grid_impedances(C_MAX)[1], parallel(grid_impedances(C_MAX, vn_kv=20.)[1], to_earth)
     assert zero_impedance(net.res_bus_sc.loc[buses["hv"]]) == pytest.approx(hv, rel=1e-9)
     assert zero_impedance(net.res_bus_sc.loc[buses["lv"]]) == pytest.approx(lv, rel=1e-9)
@@ -746,10 +874,13 @@ BOTH, MAG0, SI0 = "mag0_percent, si0_hv_partial", "mag0_percent", "si0_hv_partia
     ("YNyn", 0., 0., BOTH), ("YNyn", 0., 1., MAG0), ("Yzn", 0., 1., MAG0), ("ZNyn", 100., 0., SI0),
     ("ZNyn", 0., 0., SI0), ("ZNyn", 0., 1., MAG0), ("ZNd", 100., 0., SI0), ("ZNy", 100., 0., SI0),
     ("Zd", 0., 0., SI0)])
+@pytest.mark.parametrize("other_neutral", [False, True])
 @pytest.mark.parametrize("fault", ["1ph", "2ph-e"])
 def test_a_transformer_left_with_no_impedance_to_earth_is_named(
-        fault, vector_group, mag0_percent, si0_hv_partial, named):
-    net, buses = between_two_grids(vector_group)
+        fault, other_neutral, vector_group, mag0_percent, si0_hv_partial, named):
+    # the neutral impedance of the other winding is not in the leg of no impedance
+    neutral = (HV_NEUTRAL if si0_hv_partial else LV_NEUTRAL) if other_neutral else {}
+    net, buses = between_two_grids(vector_group, **neutral)
     net.trafo["mag0_percent"], net.trafo["si0_hv_partial"] = mag0_percent, si0_hv_partial
     for bus in buses.values():
         assert_not_computed(net, bus, fault, "trafo 0 (%s: zero)" % named)
@@ -804,6 +935,19 @@ def test_the_superposition_method_takes_the_limits_in_the_t_model(vector_group, 
         # the limit of the values beside it
         near = calculated(max(mag0_percent, 1e-6), min(max(si0_hv_partial, 1e-8), 1 - 1e-8))
         np.testing.assert_allclose(res.ikss_ka, near.ikss_ka, rtol=1e-6)
+
+
+@pytest.mark.parametrize("vector_group, side", [
+    ("Dyn", "lv"), ("YNd", "hv"), ("Yyn", "lv"), ("YNy", "hv"), ("YNyn", "hv"), ("YNyn", "lv"), ("Yzn", "lv")])
+def test_a_winding_of_no_leakage_nor_magnetizing_impedance_is_its_neutral_impedance_in_the_t_model(vector_group, side):
+    net, buses = between_two_grids(vector_group, **HV_NEUTRAL, **LV_NEUTRAL)
+    net.trafo["mag0_percent"], net.trafo["si0_hv_partial"] = 0., 0. if side == "hv" else 1.
+    runpp(net, trafo_model="t")
+    calc_sc(net, fault="1ph", case="max", use_pre_fault_voltage=True, sequence_results=True)
+    z0_grid = grid_impedances(C_MAX, vn_kv=110. if side == "hv" else 20.)[1]
+    zn = 3 * neutral_impedances({**HV_NEUTRAL, **LV_NEUTRAL})[0 if side == "hv" else 1]
+    assert zero_impedance(net.res_bus_sc.loc[buses[side]]) == pytest.approx(parallel(z0_grid, zn), rel=1e-9)
+    assert (net.res_bus_sc.note == "").all()
 
 
 @pytest.mark.parametrize("absent", [True, False])

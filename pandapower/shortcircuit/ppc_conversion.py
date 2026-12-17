@@ -175,24 +175,28 @@ def _trafo_zero_limits(net, groups):
     """
     {row of net.trafo: the columns to name} of the transformers whose magnetizing data leave an earthed winding with
     no impedance to earth. In the T model of the zero sequence (_add_trafo_sc_impedance_zero) si0_hv_partial of 0 or
-    1 gives the hv or the lv leg no impedance, and mag0_percent of 0 the star point's: each alone is a network like
-    any other, both together earth the winding solidly. A zigzag hv winding has its leg alone, and a ZNyn's star the
-    other two, each in series with its neutral impedance.
+    1 gives the hv or the lv leg no leakage, and so no impedance where its winding has no neutral impedance, and
+    mag0_percent of 0 the star point's none: each alone is a network like any other, both together earth the winding
+    solidly. A zigzag hv winding has its leg alone, and a ZNyn's star the other two.
     """
     trafo = net.trafo
     if "mag0_percent" not in trafo.columns or "si0_hv_partial" not in trafo.columns:
         return {}
     no_mag = trafo.mag0_percent.values.astype(float) == 0
     si0 = trafo.si0_hv_partial.values.astype(float)
+    at_limit = (si0 == 0) | (no_mag & (si0 == 1))
+    for group in np.unique(groups[at_limit]):
+        rows = np.flatnonzero(at_limit & (groups == group))
+        # not at the limit where the winding whose leg has no leakage has a neutral impedance
+        hv, lv = _neutral_per_winding(trafo.iloc[rows], group)
+        at_limit[rows] = np.where(si0[rows] == 0, hv, lv) == 0
     found = {}
-    for k in np.flatnonzero((si0 == 0) | (no_mag & (si0 == 1))):
+    for k in np.flatnonzero(at_limit):
         named = ["mag0_percent", "si0_hv_partial"] if si0[k] == 0 else ["mag0_percent"]
         if groups[k] in ("znyn", "znd", "zny", "zd"):
-            row = trafo.iloc[[k]]
-            hv, lv = _neutral_per_winding(row, groups[k], _ohm(row, "rn_ohm") + 1j * _ohm(row, "xn_ohm"))
-            if si0[k] == 0 and hv[0] == 0:
+            if si0[k] == 0:
                 found[k] = ["si0_hv_partial"]
-            elif si0[k] == 1 and groups[k] == "znyn" and lv[0] == 0:
+            elif groups[k] == "znyn":
                 found[k] = named
         elif no_mag[k] and (groups[k] == "ynyn" or (groups[k] == "yzn" and si0[k] == 1) or
                             (groups[k] in ("dyn", "ynd", "yyn", "yny") and net._options["trafo_model"] != "pi")):
