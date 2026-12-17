@@ -166,7 +166,14 @@ def calc_sc(net, bus=None,
             without return_all_currents, each end gives the fault whose largest phase current there is
             the largest (case "max") or the smallest (case "min"); among faults that give the same
             current, the one with the largest (or the smallest) positive-sequence voltage there, and where
-            that is the same too (opposite directions), always the same one of them
+            that is the same too (opposite directions), always the same one of them.
+
+            In a "2ph-e" fault where the zero sequence has no path to earth, no zero-sequence current
+            flows in the faulted part, and its zero-sequence voltage is that of the fault through the
+            transformers' rated ratios. Where those ratios disagree around a loop by more than 1e-5
+            (transformers in parallel, earthed at both windings), no voltage leaves the part without
+            current: at its ends the zero sequence, the phases and ikss_ka (also without
+            sequence_results) are NaN, and without return_all_currents every column of them
 
         **branches** (dict, None) with branch_results and return_all_currents, the elements whose
         branch results are computed, {table: element indices} of "line", "trafo", "trafo3w",

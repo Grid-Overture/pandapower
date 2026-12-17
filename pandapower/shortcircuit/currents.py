@@ -969,6 +969,21 @@ def _z_columns(net, ppci, bus_idx):
     return columns
 
 
+def _zero_sequence_spread(ppci_0, z0, bus_idx):
+    """
+    V(0) of every bus (row) over that of the faulted bus, for the faults at bus_idx (columns) solved as "2ph": in a
+    part with no path to earth, the voltage that leaves its branches without current, and none in the other parts
+    (impedance._voltage_without_current; NaN where there is no such voltage). A part whose Z(0) is above
+    UNEARTHED_PU but finite is spread by it, the columns z0.
+    """
+    spread = z0 / z0[bus_idx, np.arange(len(bus_idx))]
+    unearthed = ppci_0["internal"]["unearthed"][bus_idx]
+    part, v = ppci_0["internal"]["unearthed_voltage"]
+    at = bus_idx[unearthed]
+    spread[:, unearthed] = np.where(part[:, None] == part[at], v[:, None] / v[at], 0.)
+    return spread
+
+
 def _zero_rows(ppci, ppci_0, rows):
     """
     The zero-sequence ppci's internal rows of positive-sequence internal rows, -1 where it has none: both are
@@ -990,8 +1005,9 @@ def _calc_branch_sequences(net, ppci, ppci_0, bus_idx, store):
     and each bus's voltage: c + dV(1) in the positive sequence, with the c of the faulted bus at every bus (the
     pre-fault voltage of the equivalent voltage source), dV(2) and dV(0). In "3ph", dV(1) also holds the voltages
     of the current sources (V_ikcv), those _calc_branch_currents_complex adds to pandapower's own columns; with
-    use_pre_fault_voltage it does not. Where a fault to earth is solved as
-    "2ph" (no zero-sequence path to earth), V(0) = V(2) at the fault, spread as Z(0)'s column. The positive
+    use_pre_fault_voltage it does not. Where a fault to earth is solved as "2ph" (no zero-sequence path to
+    earth), V(0) = V(2) at the fault and no zero-sequence current flows (_zero_sequence_spread); where no V(0)
+    does that, the zero sequence and the phases are NaN at the branch ends of the faulted part. The positive
     sequence is then turned by the transformers' clocks between the faulted bus and the branch end, the
     negative one against them, the zero one not (_clock_angles). A fault not computed, and the branch ends
     outside its island, are NaN.
@@ -1026,11 +1042,14 @@ def _calc_branch_sequences(net, ppci, ppci_0, bus_idx, store):
         elif ppci_0["internal"].get("zero_solved", True):
             z0 = _z_columns(net, ppci_0, bus_idx)
             dv0 = -z0 * i0
-            unearthed = np.flatnonzero(note == SOLVED_AS_2PH)
-            dv0[:, unearthed] = z0[:, unearthed] / z0[bus_idx[unearthed], unearthed] * \
-                dv2[bus_idx[unearthed], unearthed]
+            as_2ph = np.flatnonzero(note == SOLVED_AS_2PH)
+            if len(as_2ph):
+                dv0[:, as_2ph] = _zero_sequence_spread(ppci_0, z0[:, as_2ph], bus_idx[as_2ph]) * \
+                    dv2[bus_idx[as_2ph], as_2ph]
         else:
             dv0 = np.full_like(dv1, np.nan)
+        # held apart: a branch open in the zero sequence would take it to its other end, by its 1e-20
+        unknown = np.isnan(dv0)
 
         branch = ppci["branch"][rows]
         ends = {"f": branch[:, F_BUS].real.astype(np.int64), "t": branch[:, T_BUS].real.astype(np.int64)}
@@ -1043,7 +1062,8 @@ def _calc_branch_sequences(net, ppci, ppci_0, bus_idx, store):
         for side, at in ends.items():
             zero = np.zeros((len(rows), len(bus_idx)), dtype=np.complex128)
             if ppci_0 is not None:
-                zero[in_zero] = ppci_0["internal"]["Y%s" % side][rows_0[in_zero]] @ dv0
+                zero[in_zero] = ppci_0["internal"]["Y%s" % side][rows_0[in_zero]] @ np.where(unknown, 0., dv0)
+                zero[unknown[at]] = np.nan
             unit = base_i[at][:, None]
             in_island = island[at][:, None] == island[bus_idx][None, :]
             currents = [zero / unit, admittances[side] @ dv1 / unit, admittances[side] @ dv2 / unit]
@@ -1081,7 +1101,8 @@ def _keep_one_fault(kept, found, side, bus_idx, case):
     faults on opposite sides of equal branches, whose currents there have opposite directions, nothing physical
     chooses: it is the first in the order of the ppci's buses. kept["tied_" + side] holds the faults within SAME_FAULT
     of the largest so far, so that the fault kept depends neither on the groups the faults are solved in nor on their
-    order.
+    order. An end where the zero sequence of one of the faults is not known (_zero_sequence_unknown) has no largest
+    fault: NaN.
     """
     sign = -1. if case == "min" else 1.
     n = len(kept["rows"])
@@ -1106,9 +1127,20 @@ def _keep_one_fault(kept, found, side, bus_idx, case):
     same = np.flatnonzero(tied["voltage"] >= best(tied["voltage"], tied["row"]) - SAME_FAULT)
     same = same[np.lexsort((tied["bus"][same], tied["row"][same]))]
     rows, first = np.unique(tied["row"][same], return_index=True)
+    unknown = kept["unknown_" + side] = _zero_sequence_unknown(found, side).any(axis=1) | \
+        kept.get("unknown_" + side, False)
     for key in keys:
         kept[key] = np.full(n, np.nan, dtype=np.complex128)
         kept[key][rows] = tied[key][same[first]]
+        kept[key][unknown] = np.nan
+
+
+def _zero_sequence_unknown(found, side):
+    """
+    Where a computed fault has no zero sequence at a branch end, per row and fault: in a part with no path to earth
+    whose ratios disagree around a loop (_zero_sequence_spread).
+    """
+    return np.isnan(found["i0_" + side]) & ~np.isnan(found["i1_" + side])
 
 
 def _largest_phase(found, side):
@@ -1119,15 +1151,20 @@ def _largest_phase(found, side):
 
 
 def _largest_phase_currents(net, ppci, rows, found, bus_idx):
-    """pandapower's branch magnitudes of a "2ph-e" fault: the largest phase current at each end."""
+    """
+    pandapower's branch magnitudes of a "2ph-e" fault: the largest phase current at each end; NaN where the zero
+    sequence of the fault, or of one of the faults it is the largest (or smallest) of, is not known.
+    """
     largest = {side: _largest_phase(found, side) for side in ("f", "t")}
+    unknown = {side: _zero_sequence_unknown(found, side) for side in ("f", "t")}
     if net._options["return_all_currents"]:
-        ppci["internal"]["branch_ikss_f"] = np.nan_to_num(largest["f"])
-        ppci["internal"]["branch_ikss_t"] = np.nan_to_num(largest["t"])
+        for side in ("f", "t"):
+            ppci["internal"]["branch_ikss_%s" % side] = np.where(unknown[side], np.nan, np.nan_to_num(largest[side]))
         ppci["internal"]["br_res_ks_ppci_bus"] = bus_idx
     else:
         minmax = np.nanmin if net._options["case"] == "min" else np.nanmax
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", RuntimeWarning)  # a branch where no fault's current flows
-            ppci["branch"][rows, IKSS_F] = np.nan_to_num(minmax(largest["f"], axis=1))
-            ppci["branch"][rows, IKSS_T] = np.nan_to_num(minmax(largest["t"], axis=1))
+            for side, column in (("f", IKSS_F), ("t", IKSS_T)):
+                ppci["branch"][rows, column] = np.where(unknown[side].any(axis=1), np.nan,
+                                                        np.nan_to_num(minmax(largest[side], axis=1)))
