@@ -154,7 +154,7 @@ def with_unit_kg(net, lv_tol_percent=LV_TOL_PERCENT):
     if not len(gen):
         return net
     vn_net = net.bus.loc[gen.bus.values, "vn_kv"].values
-    c_max = np.where(vn_net < 1., 1.05 if lv_tol_percent == 6 else 1.1, 1.1)
+    c_max = np.where(vn_net <= 1., 1.05 if lv_tol_percent == 6 else 1.1, 1.1)
     sin_phi = np.sqrt(np.clip(1 - gen.cos_phi.values ** 2, 0, None))
     pg = np.nan_to_num(gen.pg_percent.values)
     kg = vn_net / (gen.vn_kv.values * (1 + pg / 100)) * c_max / (1 + gen.xdss_pu.values * sin_phi)
@@ -168,12 +168,23 @@ def with_unit_kg(net, lv_tol_percent=LV_TOL_PERCENT):
     return net
 
 
+def with_1_kv_as_high_voltage(net):
+    """
+    The network with its buses of 1 kV just above it, at 1.000001 kV (within the set's tolerance), where the voltage
+    factor c is that of high voltage: the set holds 1 kV as high voltage, and it is low voltage (IEC 60909-0:2016,
+    Table 1), until GO Studio renews the set.
+    """
+    net.bus.loc[net.bus.vn_kv == 1., "vn_kv"] = 1.000001
+    return net
+
+
 def network_of_the_set(case, study_case):
     """
     The network that gives the set's values: GO Studio's, its three-winding transformers with their windings
-    (with_windings), and in the minimum case K_G in the generators' data (with_unit_kg).
+    (with_windings), its buses of 1 kV as high voltage (with_1_kv_as_high_voltage), and in the minimum case K_G in
+    the generators' data (with_unit_kg).
     """
-    net = with_windings(load_network(case, study_case), case)
+    net = with_1_kv_as_high_voltage(with_windings(load_network(case, study_case), case))
     return with_unit_kg(net) if study_case == "min" else net
 
 

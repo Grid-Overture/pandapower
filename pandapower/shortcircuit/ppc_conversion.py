@@ -13,7 +13,7 @@ from pandapower.pd2ppc_zero import _earthed, _neutral_per_winding, _ohm, _trafo3
 from pandapower.auxiliary import _add_auxiliary_elements, _sum_by_group
 from pandapower.build_branch import get_trafo_values, _transformer_correction_factor, _generator_correction_factor, \
     _power_station_units, _calculate_sc_voltages_of_equivalent_transformers_zero_sequence, ZERO_SEQUENCE_COLUMNS
-from pandapower.build_bus import _add_admittance_at_fc, _keep_sc_admittance
+from pandapower.build_bus import _add_admittance_at_fc, _is_low_voltage, _keep_sc_admittance
 from pandapower.pypower.idx_bus import GS, BS, BASE_KV, BUS_TYPE, NONE
 from pandapower.pypower.idx_brch import BR_X, BR_R, T_BUS, F_BUS, BR_STATUS
 from pandapower.pypower.idx_bus_sc import C_MAX, K_G, K_SG, V_G, \
@@ -434,7 +434,8 @@ def _add_gen_sc_z_kg_ks(net, ppc):
 
     # Calculate G,B (r,x) on generator for peak current calculation
     r_gen_p = np.full_like(r_gen, fill_value=np.nan)
-    lv_gens, hv_gens = (vn_gen <= 1.), (vn_gen > 1.)
+    lv_gens = _is_low_voltage(vn_gen)
+    hv_gens = ~lv_gens
     small_hv_gens = (sn_gen < 100) & hv_gens
     large_hv_gens = (sn_gen >= 100) & hv_gens
     if np.any(lv_gens):

@@ -27,7 +27,7 @@ def add(net, bus, element, case="max"):
     """
     name, s, rx = element
     vn = net.bus.vn_kv.at[bus]
-    c = 1.1 if case == "max" else 0.9 if vn < 1 else 1.
+    c = 1.1 if case == "max" else 0.9 if vn <= 1 else 1.
     if name == "gen":
         x = XDSS * vn ** 2 / s
         create_gen(net, bus, p_mw=0., vn_kv=vn, sn_mva=s, xdss_pu=XDSS, rdss_ohm=rx * x, cos_phi=COS_PHI)

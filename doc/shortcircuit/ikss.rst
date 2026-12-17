@@ -29,7 +29,7 @@ The voltage magnitude at the fault bus is assumed to be:
 where :math:`V_N` is the nominal voltage at the fault bus and c is the voltage correction factor, which accounts for operational deviations from the nominal voltage in the network.
 
 The voltage correction factors :math:`c_{min}` for minimum and :math:`c_{max}` for maximum short-circuit currents are defined for each bus depending on the voltage level.
-In the low voltage level, there is an additional distinction between networks with a tolerance of 6% vs. a tolerance of 10% for :math:`c_{max}`:
+In the low voltage level, there is an additional distinction between networks with a tolerance of 6% vs. a tolerance of 10% (IEC 60909-0:2016, Table 1):
 
 .. |cmin| replace:: :math:`c_{min}`
 .. |cmax| replace:: :math:`c_{max}`
@@ -37,9 +37,9 @@ In the low voltage level, there is an additional distinction between networks wi
 +--------------+---------------+--------+--------+
 |Voltage Level                 | |cmin| | |cmax| |
 +==============+===============+========+========+
-|              | Tolerance 6%  |        |  1.05  |
-|< 1 kV        +---------------+  0.95  +--------+
-|              | Tolerance 10% |        |        |
+|              | Tolerance 6%  |  0.95  |  1.05  |
+|<= 1 kV       +---------------+--------+--------+
+|              | Tolerance 10% |  0.90  |        |
 +--------------+---------------+--------+  1.10  +
 |> 1 kV                        |  1.00  |        |
 +--------------+---------------+--------+--------+

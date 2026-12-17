@@ -13,7 +13,7 @@ from pandapower.pypower.idx_brch import F_BUS, T_BUS, BR_R, BR_X
 from pandapower.pypower.idx_bus import BUS_I, GS, BS, BASE_KV
 
 from pandapower.pypower.idx_bus_sc import KAPPA, R_EQUIV, X_EQUIV, GS_P, BS_P, GS_C, BS_C
-from pandapower.build_bus import _admittance_at_fc
+from pandapower.build_bus import _admittance_at_fc, _is_low_voltage
 from pandapower.shortcircuit.impedance import _calc_ybus, _calc_zbus, _calc_rx
 
 
@@ -71,7 +71,7 @@ def _kappa_method_c(net, ppc):
 def _kappa_method_b(net, ppc):
     topology = net._options["topology"]
     kappa_max = np.full(ppc["bus"].shape[0], 2.)
-    lv_buses = np.nonzero(ppc["bus"][:, BASE_KV] < 1.)
+    lv_buses = np.nonzero(_is_low_voltage(ppc["bus"][:, BASE_KV]))
     if len(lv_buses) > 0:
         kappa_max[lv_buses] = 1.8
 
