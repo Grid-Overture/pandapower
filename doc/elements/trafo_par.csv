@@ -18,6 +18,8 @@ ratio between magnetizing and short circuit impedance (zero sequence) as a perce
 mag0_rx***;float;;zero sequence magnetizing r/x  ratio
 si0_hv_partial***;float;:math:`\geq` 0;zero sequence short circuit impedance  distribution in hv side
 vector_group***;String;'Dyn','Yyn','Yzn','YNyn'; Vector Groups ( required for zero sequence model of transformer )
+rn_ohm***;float;:math:`\geq` 0;resistance of the neutral earthing impedance in ohm: the earthed winding's. Where both windings are earthed (YNyn, ZNyn) it is the high voltage one's, and the low voltage one is solidly earthed
+xn_ohm***;float;;reactance of the same neutral earthing impedance in ohm
 rn_hv_ohm***;float;:math:`\geq` 0;neutral earthing resistance of the high voltage winding in ohm. Where a winding's neutral impedance is given, it replaces rn_ohm and xn_ohm
 xn_hv_ohm***;float;;neutral earthing reactance of the high voltage winding in ohm
 rn_lv_ohm***;float;:math:`\geq` 0;neutral earthing resistance of the low voltage winding in ohm
