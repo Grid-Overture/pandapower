@@ -339,11 +339,14 @@ def _calc_ith(net, ppci):
     kappa = ppci["bus"][:, KAPPA]
     f = net.f_hz
     n = 1
-    # IEC 60909-0:2016, annex A; m tends to 2 as kappa tends to 2 (no resistance)
+    # IEC 60909-0:2016, annex A, for any kappa: m tends to 2 as kappa tends to 2 (no resistance), and above 2 grows
+    # as (kappa - 1)^(4 f Tk), inf beyond float64 and for kappa inf; NaN stays NaN
     m = np.full(len(kappa), 2.)
-    formula = ~(kappa >= 2)  # also NaN, which stays NaN
-    ln_kappa = np.log(kappa[formula] - 1)
-    m[formula] = np.expm1(4 * f * tk_s * ln_kappa) / (2 * f * tk_s * ln_kappa)
+    formula = kappa != 2
+    with np.errstate(over="ignore", invalid="ignore"):
+        ln_kappa = np.log(kappa[formula] - 1)
+        m[formula] = np.expm1(4 * f * tk_s * ln_kappa) / (2 * f * tk_s * ln_kappa)
+    m[np.isposinf(kappa)] = np.inf
     ppci["bus"][:, M] = m
     ith = (ppci["bus"][:, IKSS1] + ppci["bus"][:, IKSS2]) * np.sqrt(m + n)
     ppci["bus"][:, ITH] = ith
@@ -509,8 +512,9 @@ def _calc_branch_currents(net, ppci, bus_idx):
         else:
             ip_all_f[abs(ip_all_f) < 1e-10] = np.nan
             ip_all_t[abs(ip_all_t) < 1e-10] = np.nan
-            ppci["branch"][:, IP_F] = np.nan_to_num(minmax(abs(ip_all_f), axis=1) / baseI[fb])
-            ppci["branch"][:, IP_T] = np.nan_to_num(minmax(abs(ip_all_t), axis=1) / baseI[tb])
+            # kappa inf (_kappa) gives ip inf, not float64's largest number
+            ppci["branch"][:, IP_F] = np.nan_to_num(minmax(abs(ip_all_f), axis=1) / baseI[fb], posinf=np.inf)
+            ppci["branch"][:, IP_T] = np.nan_to_num(minmax(abs(ip_all_t), axis=1) / baseI[tb], posinf=np.inf)
 
     if net._options["ith"]:
         n = 1
@@ -522,8 +526,8 @@ def _calc_branch_currents(net, ppci, bus_idx):
             ppci["internal"]["branch_ith_f"] = ith_all_f / baseI[fb, None]
             ppci["internal"]["branch_ith_t"] = ith_all_t / baseI[tb, None]
         else:
-            ppci["branch"][:, ITH_F] = np.nan_to_num(minmax(ith_all_f, axis=1) / baseI[fb])
-            ppci["branch"][:, ITH_T] = np.nan_to_num(minmax(ith_all_t, axis=1) / baseI[tb])
+            ppci["branch"][:, ITH_F] = np.nan_to_num(minmax(ith_all_f, axis=1) / baseI[fb], posinf=np.inf)
+            ppci["branch"][:, ITH_T] = np.nan_to_num(minmax(ith_all_t, axis=1) / baseI[tb], posinf=np.inf)
 
     # Update bus index for branch results
     if net._options["return_all_currents"]:
@@ -749,12 +753,11 @@ def _calc_branch_currents_complex(net, ppci, bus_idx):
             ip_all_t = np.sqrt(2) * ikss1_all_t * kappa[bus_idx]
 
         if net._options["return_all_currents"]:
-            # a fault without kappa has no ip
+            # a fault without kappa has no ip; kappa inf (_kappa) gives ip inf, not float64's largest number
             no_kappa = np.isnan(kappa[bus_idx])
-            ppci["internal"]["branch_ip_f"] = np.where(no_kappa, np.nan, np.nan_to_num(np.abs(ip_all_f))) / \
-                baseI[fb, None]
-            ppci["internal"]["branch_ip_t"] = np.where(no_kappa, np.nan, np.nan_to_num(np.abs(ip_all_t))) / \
-                baseI[tb, None]
+            for end, ip_all, at in (("f", ip_all_f, fb), ("t", ip_all_t, tb)):
+                ppci["internal"]["branch_ip_" + end] = np.where(
+                    no_kappa, np.nan, np.nan_to_num(np.abs(ip_all), posinf=np.inf)) / baseI[at, None]
         else:
             ip_all_f[np.abs(ip_all_f) < 1e-10] = np.nan
             ip_all_t[np.abs(ip_all_t) < 1e-10] = np.nan
@@ -771,10 +774,9 @@ def _calc_branch_currents_complex(net, ppci, bus_idx):
 
         if net._options["return_all_currents"]:
             no_kappa = np.isnan(m)
-            ppci["internal"]["branch_ith_f"] = np.where(no_kappa, np.nan, np.nan_to_num(np.abs(ith_all_f))) / \
-                baseI[fb, None]
-            ppci["internal"]["branch_ith_t"] = np.where(no_kappa, np.nan, np.nan_to_num(np.abs(ith_all_t))) / \
-                baseI[tb, None]
+            for end, ith_all, at in (("f", ith_all_f, fb), ("t", ith_all_t, tb)):
+                ppci["internal"]["branch_ith_" + end] = np.where(
+                    no_kappa, np.nan, np.nan_to_num(np.abs(ith_all), posinf=np.inf)) / baseI[at, None]
         else:
             ith_all_f[np.abs(ith_all_f) < 1e-10] = np.nan
             ith_all_t[np.abs(ith_all_t) < 1e-10] = np.nan

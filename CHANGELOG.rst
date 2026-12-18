@@ -4,7 +4,7 @@ Change Log
 [upcoming release] - 2026-..-..
 -------------------------------
 
-- [FIXED] short circuit: behind a series capacitor, an ``impedance`` marked ``series_capacitor``, kappa no longer takes its reactance to fc as an inductance's: method C bypasses it at fc where its reactance is below the one it sees from its terminals, and ip and ith are not computed (NaN) where it is at or above it; kappa is not computed either where its equivalent impedance has a negative resistance or a reactance of zero or less, instead of exceeding 2. ``res_bus_sc.kappa_note`` says why, with ip or ith. ``calc_sc(limited_series_capacitors="neglected")`` neglects those marked ``voltage_limiter`` (IEC 60909-0:2016, 6.12)
+- [FIXED] short circuit: a series capacitor, an ``impedance`` marked ``series_capacitor``, has in method C's network at fc the reactance of a capacitor there, -XC f/fc, instead of an inductance's -XC fc/f. kappa is formula (57) of IEC 60909-0:2016 on whatever R/X results, above 2 where it is negative (method B keeps its limit), inf beyond float64 and NaN only where X is 0; Ith takes Annex A's m on any kappa, no longer 2 above kappa 2. One log warning names the buses where the formula gives above 2 or X is 0 or below, with kappa and R/X. ``calc_sc(limited_series_capacitors="neglected")`` neglects those marked ``voltage_limiter`` (IEC 60909-0:2016, 6.12)
 
 - [FIXED] short circuit: each generator is corrected with its own K_G (IEC 60909-0 equation 17); with several generators on one bus, the K_G of the last one was applied to all of them
 - [FIXED] short circuit: the thermal equivalent current Ith uses the network frequency net.f_hz instead of 50 Hz
