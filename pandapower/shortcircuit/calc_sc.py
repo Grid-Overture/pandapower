@@ -11,6 +11,7 @@ import pandas as pd
 from scipy.sparse.linalg import factorized
 
 from pandapower.auxiliary import _clean_up, _add_ppc_options, _add_sc_options, _add_auxiliary_elements
+from pandapower.build_branch import _series_capacitors
 from pandapower.pd2ppc_zero import _pd2ppc_zero
 from pandapower.pypower.idx_brch_sc import K_ST
 from pandapower.pypower.idx_bus_sc import R_EQUIV, X_EQUIV, SC_NOTE
@@ -37,7 +38,8 @@ def calc_sc(net, bus=None,
             fault="3ph", case='max', lv_tol_percent=10, topology="auto", ip=False,
             ith=False, tk_s=1., kappa_method="C", r_fault_ohm=0., x_fault_ohm=0.,
             branch_results=False, check_connectivity=True, return_all_currents=False,
-            inverse_y=True, use_pre_fault_voltage=False, sequence_results=False, branches=None):
+            inverse_y=True, use_pre_fault_voltage=False, sequence_results=False, branches=None,
+            limited_series_capacitors="included"):
     """
     Calculates minimal or maximal symmetrical short-circuit currents.
     The calculation is based on the method of the equivalent voltage source
@@ -94,6 +96,12 @@ def calc_sc(net, bus=None,
             - "radial" - it is assumed all buses are supplied over exactly one path
 
             - "auto" - topology check for each bus is performed to see if it is supplied over multiple paths
+
+        With ip or ith, res_bus_sc.kappa_note says where kappa, and so ip and ith, is not computed (NaN) and why: a
+        series capacitor at or above the reactance it sees from its terminals, or an equivalent impedance for kappa
+        with a negative resistance or a reactance of zero or less; and where series capacitors are in kappa, for
+        which IEC 60909-0:2016 gives no rule: bypassed in method C's network at fc, or in Rk/Xk with method B and
+        topology "radial". "" elsewhere, and where Ik'' is not computed (see the series capacitors below)
 
         **tk_s** (float, 1) failure clearing time in seconds (only relevant for ith)
 
@@ -184,6 +192,24 @@ def calc_sc(net, bus=None,
         elements only. With return_all_currents the faults are solved in groups, so that a sweep of
         every bus with chosen elements keeps memory bounded by the network and the chosen elements
 
+        **limited_series_capacitors** (str, "included") the series capacitors equipped with a voltage limiter:
+        an impedance marked series_capacitor and voltage_limiter (True; absent or NaN is False)
+
+            - "included" - in the calculation as every other series capacitor
+
+            - "neglected" - out of every calculation, its buses joined as by a closed bus-bus switch: "The effect of
+              series capacitors can be neglected in the calculation of short-circuit currents, if they are
+              equipped with voltage-limiting devices in parallel, acting if a short circuit occurs." (IEC
+              60909-0:2016, 6.12). Its branch results are NaN, and with sequence_results the note of every bus of
+              the connected part that holds one says "series capacitors with a voltage limiter neglected", since
+              Ik'' can come out low, after the note that is there, unless that one says why Ik'' is not computed
+
+        A series capacitor is an impedance marked series_capacitor, with xft_pu < 0, rtf_pu = rft_pu and
+        xtf_pu = xft_pu, between buses of the same vn_kv; another mark raises a ValueError. Nothing else is one: a
+        line or an unmarked impedance of negative reactance, or a star leg of a trafo3w, is scaled to fc as an
+        inductance. An included one stays in Ik'' and every other result; kappa is computed where its reactance is
+        below the one it sees from its terminals, with the sources and the fault shorted at f (with several, where
+        every natural frequency of that network is below f), and not computed where it is not
 
     OUTPUT:
 
@@ -203,6 +229,7 @@ def calc_sc(net, bus=None,
 
     if branches is not None:
         _check_branches(net, branches, branch_results, return_all_currents)
+    _check_series_capacitors(net, limited_series_capacitors)
 
     if len(net.gen) and (ip or ith):
         logger.warning("aperiodic, thermal short-circuit currents are only implemented for "
@@ -245,7 +272,8 @@ def calc_sc(net, bus=None,
                     r_fault_ohm=r_fault_ohm, x_fault_ohm=x_fault_ohm, kappa=kappa, ip=ip, ith=ith,
                     branch_results=branch_results, kappa_method=kappa_method, return_all_currents=return_all_currents,
                     inverse_y=inverse_y, use_pre_fault_voltage=use_pre_fault_voltage,
-                    sequence_results=sequence_results, branches=branches)
+                    sequence_results=sequence_results, branches=branches,
+                    limited_series_capacitors=limited_series_capacitors)
     init_results(net, "sc")
 
     if fault in ("2ph", "3ph"):
@@ -296,7 +324,7 @@ def _calc_current(net, ppci_orig, bus):
         for group in _fault_groups(net, this_ppci, this_ppci_bus):
             _calc_rx(net, this_ppci, group)
             _calc_ikss(net, this_ppci, group)
-            _add_kappa_to_ppc(net, this_ppci)
+            _add_kappa_to_ppc(net, this_ppci, group)
             if net["_options"]["ip"]:
                 _calc_ip(net, this_ppci)
             if net["_options"]["ith"]:
@@ -365,6 +393,28 @@ def _check_branches(net, branches, branch_results, return_all_currents):
             raise ValueError("branches names %s elements that do not exist: %s" % (table, list(missing)))
 
 
+def _check_series_capacitors(net, limited_series_capacitors):
+    """
+    The option limited_series_capacitors, and the impedances marked series_capacitor: xft_pu < 0, the same in both
+    directions, between buses of the same vn_kv.
+    """
+    if limited_series_capacitors not in ("included", "neglected"):
+        raise ValueError('limited_series_capacitors must be "included" or "neglected", not %r' %
+                         (limited_series_capacitors,))
+    marked = _series_capacitors(net)
+    if not marked.any():
+        return
+    impedance = net.impedance[marked]
+    vn_kv = net.bus.vn_kv
+    valid = ((impedance.xft_pu < 0) & (impedance.xtf_pu == impedance.xft_pu) &
+             (impedance.rtf_pu == impedance.rft_pu)).values & \
+        (vn_kv.loc[impedance.from_bus].values == vn_kv.loc[impedance.to_bus].values)
+    if not valid.all():
+        raise ValueError("series_capacitor marks an impedance of xft_pu < 0, with rtf_pu = rft_pu and xtf_pu = "
+                         "xft_pu, between buses of the same vn_kv; impedance %s is not one" %
+                         ", ".join(map(str, impedance.index[~valid])))
+
+
 def _calc_branch_results_1ph(net, ppci, ppci_0, group, kept):
     """
     The branch results of a group of faults to earth; with return_all_currents, its per-fault arrays are moved
@@ -430,7 +480,7 @@ def _calc_sc_1ph(net, bus):
             # no faulted bus fed by a source: nothing to solve
             continue
         _calc_rx(net, ppci, group)
-        _add_kappa_to_ppc(net, ppci)
+        _add_kappa_to_ppc(net, ppci, group)
 
         if ppci_0["internal"]["zero_solved"]:
             _calc_rx(net, ppci_0, group)

@@ -51,6 +51,7 @@ from pandapower.build_branch import (
     _calc_branch_values_from_trafo_df,
     _calc_switch_parameter,
     _calc_impedance_parameters_from_dataframe,
+    _neglected_series_capacitors,
     _build_tcsc_ppc,
     _build_branch_dc_ppc,
     _with_zero_sequence_columns,
@@ -721,7 +722,9 @@ def _add_impedance_sc_impedance_zero(net, ppc):
     branch[f:t, BR_B_ASYM] = b_asym
     branch[f:t, F_BUS] = bus_lookup[net.impedance["from_bus"].values]
     branch[f:t, T_BUS] = bus_lookup[net.impedance["to_bus"].values]
-    branch[f:t, BR_STATUS] = net["impedance"]["in_service"].values.astype(np.int64)
+    # a series capacitor neglected joins its buses into one (build_bus._fuse_neglected_series_capacitors)
+    branch[f:t, BR_STATUS] = (net["impedance"]["in_service"].values.astype(bool) &
+                              ~_neglected_series_capacitors(net)).astype(np.int64)
 
 
 def _add_trafo3w_sc_impedance_zero(net, ppc):

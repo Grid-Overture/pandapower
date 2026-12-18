@@ -236,9 +236,10 @@ def test_the_order_of_the_generators_changes_nothing(case, fault):
         add_unit(net, [G50])
         net.gen = net.gen.iloc[[order[0], 3, *order[1:]]]
         calc_sc(net, case=case, fault=fault, sequence_results=True, branch_results=True, **peak)
-        tables = [net.res_bus_sc.drop(columns=["note", "earth_path"]), net.res_gen_sc.sort_index().drop(columns="note"),
+        texts = [c for c in ("note", "earth_path", "kappa_note") if c in net.res_bus_sc]
+        tables = [net.res_bus_sc.drop(columns=texts), net.res_gen_sc.sort_index().drop(columns="note"),
                   net.res_trafo_sc]
-        notes = net.res_gen_sc.note.sort_index().tolist()
+        notes = net.res_gen_sc.note.sort_index().tolist() + net.res_bus_sc[texts].values.ravel().tolist()
         if reference is None:
             reference, reference_notes = tables, notes
             continue
