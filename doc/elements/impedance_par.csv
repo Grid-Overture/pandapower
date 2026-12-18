@@ -20,3 +20,5 @@ gt0_pu*;float;:math:`>` 3;zero-sequence conductance at the 'to_bus' [p.u.]
 bt0_pu*;float;:math:`>` 4;zero-sequence susceptance at the 'to_bus' [p.u.]
 sn_mva*;float;:math:`>` 0;reference apparent power for the impedance per unit values [MVA]
 in_service*;boolean;True / False;specifies if the impedance is in service.
+series_capacitor;boolean;True / False;the impedance is a series capacitor, for the short circuit (:ref:`series_capacitors`)
+voltage_limiter;boolean;True / False;the series capacitor is equipped with a voltage limiter in parallel, for the short circuit (:ref:`series_capacitors`)

@@ -7,8 +7,11 @@ from itertools import chain
 
 import numpy as np
 import pandas as pd
+from scipy.sparse import csr_matrix
+from scipy.sparse.csgraph import connected_components
 
 from pandapower.auxiliary import _sum_by_group, phase_to_sequence, version_check
+from pandapower.build_branch import _neglected_series_capacitors
 from pandapower.pypower.idx_bus import BUS_I, BASE_KV, PD, QD, GS, BS, VMAX, VMIN, BUS_TYPE, NONE, \
     VM, VA, CID_P, CID_Q, CZD_P, CZD_Q, bus_cols, REF, PV
 from pandapower.pypower.idx_bus_sc import C_MAX, C_MIN, GS_C, BS_C, bus_cols_sc
@@ -322,6 +325,28 @@ def get_voltage_init_vector(net, init_v, mode, sequence=None):
             raise UserWarning("Voltage starting vector indices do not match bus indices")
 
 
+def _fuse_neglected_series_capacitors(net, bus_lookup, merged_bus, n_bus_ppc):
+    """
+    Joins the buses of each series capacitor neglected with its voltage limiter (IEC 60909-0:2016, 6.12,
+    build_branch._neglected_series_capacitors) into one, as those of a closed bus-bus switch, in bus_lookup and
+    merged_bus: each set of buses joined keeps the first ppc bus of it.
+    """
+    rows = _neglected_series_capacitors(net)
+    if not rows.any():
+        return
+    f = bus_lookup[net.impedance.from_bus.values[rows]]
+    t = bus_lookup[net.impedance.to_bus.values[rows]]
+    joined = csr_matrix((np.ones(len(f)), (f, t)), shape=(n_bus_ppc, n_bus_ppc))
+    _, part = connected_components(joined, directed=False)
+    first = np.full(part.max() + 1, n_bus_ppc)
+    np.minimum.at(first, part, np.arange(n_bus_ppc))
+    mapped = bus_lookup >= 0
+    fused = bus_lookup.copy()
+    fused[mapped] = first[part[bus_lookup[mapped]]]
+    merged_bus |= fused != bus_lookup
+    bus_lookup[:] = fused
+
+
 def _build_bus_ppc(net, ppc, sequence=None):
     """
     Generates the ppc["bus"] array and the lookup pandapower indices -> ppc indices
@@ -369,6 +394,8 @@ def _build_bus_ppc(net, ppc, sequence=None):
         # gen_is_mask = _is_elements['gen']
         bus_is_idx = _is_elements['bus_is_idx']
         bus_lookup, merged_bus = create_bus_lookup(net, bus_index, bus_is_idx, numba=numba)
+        if mode == "sc":
+            _fuse_neglected_series_capacitors(net, bus_lookup, merged_bus, len(bus_index))
 
     n_bus_ppc = len(bus_index)
     # init ppc with empty values

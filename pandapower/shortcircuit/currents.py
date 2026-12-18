@@ -749,8 +749,12 @@ def _calc_branch_currents_complex(net, ppci, bus_idx):
             ip_all_t = np.sqrt(2) * ikss1_all_t * kappa[bus_idx]
 
         if net._options["return_all_currents"]:
-            ppci["internal"]["branch_ip_f"] = np.nan_to_num(np.abs(ip_all_f)) / baseI[fb, None]
-            ppci["internal"]["branch_ip_t"] = np.nan_to_num(np.abs(ip_all_t)) / baseI[tb, None]
+            # a fault without kappa has no ip
+            no_kappa = np.isnan(kappa[bus_idx])
+            ppci["internal"]["branch_ip_f"] = np.where(no_kappa, np.nan, np.nan_to_num(np.abs(ip_all_f))) / \
+                baseI[fb, None]
+            ppci["internal"]["branch_ip_t"] = np.where(no_kappa, np.nan, np.nan_to_num(np.abs(ip_all_t))) / \
+                baseI[tb, None]
         else:
             ip_all_f[np.abs(ip_all_f) < 1e-10] = np.nan
             ip_all_t[np.abs(ip_all_t) < 1e-10] = np.nan
@@ -766,8 +770,11 @@ def _calc_branch_currents_complex(net, ppci, bus_idx):
         ith_all_t = np.abs(ikss_all_t * np.sqrt(m + n))
 
         if net._options["return_all_currents"]:
-            ppci["internal"]["branch_ith_f"] = np.nan_to_num(np.abs(ith_all_f)) / baseI[fb, None]
-            ppci["internal"]["branch_ith_t"] = np.nan_to_num(np.abs(ith_all_t)) / baseI[tb, None]
+            no_kappa = np.isnan(m)
+            ppci["internal"]["branch_ith_f"] = np.where(no_kappa, np.nan, np.nan_to_num(np.abs(ith_all_f))) / \
+                baseI[fb, None]
+            ppci["internal"]["branch_ith_t"] = np.where(no_kappa, np.nan, np.nan_to_num(np.abs(ith_all_t))) / \
+                baseI[tb, None]
         else:
             ith_all_f[np.abs(ith_all_f) < 1e-10] = np.nan
             ith_all_t[np.abs(ith_all_t) < 1e-10] = np.nan

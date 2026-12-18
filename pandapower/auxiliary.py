@@ -1520,6 +1520,7 @@ def _add_sc_options(
     use_pre_fault_voltage: bool,
     sequence_results: bool = False,
     branches: dict | None = None,
+    limited_series_capacitors: Literal["included", "neglected"] = "included",
 ) -> None:
     """
     creates dictionary for pf, opf and short circuit calculations from input parameters.
@@ -1542,6 +1543,7 @@ def _add_sc_options(
         "use_pre_fault_voltage": use_pre_fault_voltage,
         "sequence_results": sequence_results,
         "branches": branches,
+        "limited_series_capacitors": limited_series_capacitors,
     }
     _add_options(net, options)
 

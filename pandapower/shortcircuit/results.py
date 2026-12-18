@@ -10,13 +10,19 @@ from pandapower.pypower.idx_brch_sc import IKSS_F, IKSS_T, IP_F, IP_T, ITH_F, IT
     VKSS_MAGN_F, VKSS_MAGN_T, VKSS_ANGLE_F, VKSS_ANGLE_T, IKSS_ANGLE_F, IKSS_ANGLE_T
 from pandapower.pypower.idx_bus_sc import IKSS1, IP, ITH, IKSS2, R_EQUIV_OHM, X_EQUIV_OHM, SKSS, IKSS_SEQ0, \
     PHI_IKSS_SEQ0_DEGREE, IKSS_SEQ1, PHI_IKSS_SEQ1_DEGREE, IKSS_SEQ2, PHI_IKSS_SEQ2_DEGREE, SC_NOTE, R_EQUIV, \
-    X_EQUIV, EARTH_PATH
+    X_EQUIV, EARTH_PATH, KAPPA_NOTE
 from pandapower.pypower.idx_bus import BUS_TYPE, BASE_KV, NONE
 from pandapower.results_branch import _copy_switch_results_from_branches
 from pandapower.results import BRANCH_RESULTS_KEYS
 from pandapower.shortcircuit.currents import _phase_currents, NO_EARTH_PATH, SOLVED_AS_2PH, ZERO_UNSOLVED, \
     IMPEDANCES_CANCEL, ZERO_DATA, ZERO_NOT_HELD, _switch_ends
 from pandapower.shortcircuit.impedance import EQUIPMENT, LINE_CAPACITANCE
+from pandapower.shortcircuit.kappa import BYPASSED_AT_FC, KEPT_IN_RX, RESONANT, NEGATIVE_RX, NOT_FINITE
+from pandapower.shortcircuit.ppc_conversion import NAMED_ELEMENTS
+
+import logging
+
+logger = logging.getLogger(__name__)
 
 # res_bus_sc.note of each SC_NOTE
 SC_NOTES = {
@@ -29,6 +35,18 @@ SC_NOTES = {
 }
 # res_bus_sc.earth_path of each EARTH_PATH; "none" where the note says there is no path to earth
 EARTH_PATHS = {EQUIPMENT: "equipment", LINE_CAPACITANCE: "line capacitance"}
+# res_bus_sc.kappa_note of each KAPPA_NOTE
+KAPPA_NOTES = {
+    BYPASSED_AT_FC: "kappa with the series capacitors bypassed at fc: IEC 60909-0:2016 gives no rule for them",
+    KEPT_IN_RX: "kappa with the series capacitors in Rk/Xk: IEC 60909-0:2016 gives no rule for them",
+    RESONANT: "ip and ith not computed: a series capacitor at or above the reactance it sees from its terminals "
+              "(a natural frequency at or above f)",
+    NEGATIVE_RX: "ip and ith not computed: the equivalent impedance for kappa has a negative resistance or a "
+                 "reactance of zero or less",
+    NOT_FINITE: "ip and ith not computed: the check of the series capacitors is not finite",
+}
+# the notes of res_bus_sc.note saying why Ik'' is not computed at a bus that no other note joins
+IKSS_NOT_COMPUTED = ("no source in service", "not connected to a source", "out of service")
 
 
 def _copy_result_to_ppci_orig(ppci_orig, ppci, ppci_bus, calc_options):
@@ -123,6 +141,8 @@ def _get_bus_results(net, ppc, ppc_0, bus):
         net.res_bus_sc["ip_ka"] = ppc["bus"][ppc_index, IP]
     if net._options["ith"]:
         net.res_bus_sc["ith_ka"] = ppc["bus"][ppc_index, ITH]
+    if net._options["ip"] or net._options["ith"]:
+        net.res_bus_sc["kappa_note"] = _kappa_notes(net, ppc["bus"][ppc_index, KAPPA_NOTE])
 
     # Export also equivalent rk, xk on the calculated bus
     net.res_bus_sc["rk_ohm"] = ppc["bus"][ppc_index, R_EQUIV_OHM]
@@ -136,6 +156,21 @@ def _get_bus_results(net, ppc, ppc_0, bus):
         _get_bus_sequence_results(net, ppc, ppc_0, ppc_index)
 
     net.res_bus_sc = net.res_bus_sc.loc[bus, :]
+
+
+def _kappa_notes(net, codes):
+    """
+    res_bus_sc.kappa_note of each KAPPA_NOTE in codes, "" where there is none and where Ik'' is not computed; a
+    warning names the buses without ip and ith.
+    """
+    note = np.array([KAPPA_NOTES.get(code, "") if code == code else "" for code in codes], dtype=object)
+    note[np.isnan(net.res_bus_sc["ikss_ka"].values)] = ""
+    buses = net.bus.index[np.isin(codes, (RESONANT, NEGATIVE_RX, NOT_FINITE)) & (note != "")]
+    if len(buses):
+        more = len(buses) - NAMED_ELEMENTS
+        logger.warning("ip and ith not computed at bus %s%s: see res_bus_sc.kappa_note" % (
+            ", ".join(map(str, buses[:NAMED_ELEMENTS])), " and %d more" % more if more > 0 else ""))
+    return note
 
 
 def _get_bus_sequence_results(net, ppc, ppc_0, ppc_index):
@@ -177,6 +212,12 @@ def _get_bus_sequence_results(net, ppc, ppc_0, ppc_index):
         in_service = net.bus["in_service"].values
         note[isolated & in_service] = "not connected to a source"
         note[isolated & ~in_service] = "out of service"
+    if "neglected_series_capacitors" in ppc:
+        # Ik'' can come out low: said after the note there, unless that one says why Ik'' is not computed
+        neglected, held = ppc["neglected_series_capacitors"]
+        joins = held[ppc_index] & ~np.isin(note, IKSS_NOT_COMPUTED) & \
+            ~np.char.startswith(note.astype(str), SC_NOTES[NO_EARTH_PATH])
+        note[joins] = [text + "; " + neglected if text else neglected for text in note[joins]]
     net.res_bus_sc["note"] = note
 
     earth_path = np.full(len(bus), "", dtype=object)

@@ -32,4 +32,7 @@ VKSS_ANGLE_T = start + 19
 IKSS_ANGLE_F = start + 20
 IKSS_ANGLE_T = start + 21
 
-branch_cols_sc = 22
+# 1 where the branch is a series capacitor included in the calculation (an impedance marked series_capacitor)
+SERIES_CAPACITOR = start + 22
+
+branch_cols_sc = 23

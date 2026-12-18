@@ -1154,7 +1154,7 @@ def test_branch_currents_do_not_depend_on_inverse_y_with_asymmetric_impedances(f
             create_asymmetric_impedance(net, net.line.from_bus.at[level], net.line.to_bus.at[level])
         nets.append(branch_currents(net, None, fault, inverse_y=inverse_y, return_all_currents=return_all_currents))
     for table in ("res_bus_sc", "res_line_sc", "res_trafo_sc", "res_trafo3w_sc"):
-        assert np.nanmax(nets[0][table].values) > 0
+        assert np.nanmax(nets[0][table].select_dtypes("number").values) > 0
         pd.testing.assert_frame_equal(nets[0][table], nets[1][table], rtol=1e-9, atol=1e-9)
 
 

@@ -26,7 +26,7 @@ from pandapower.pypower.idx_brch_dc import branch_dc_cols, DC_RATE_A, DC_RATE_B,
 from pandapower.pypower.idx_brch_tdpf import BR_R_REF_OHM_PER_KM, BR_LENGTH_KM, RATE_I_KA, T_START_C, R_THETA, \
     WIND_SPEED_MPS, ALPHA, TDPF, OUTER_DIAMETER_M, MC_JOULE_PER_M_K, WIND_ANGLE_DEGREE, SOLAR_RADIATION_W_PER_SQ_M, \
     GAMMA, EPSILON, T_AMBIENT_C, T_REF_C, branch_cols_tdpf
-from pandapower.pypower.idx_brch_sc import branch_cols_sc
+from pandapower.pypower.idx_brch_sc import branch_cols_sc, SERIES_CAPACITOR
 from pandapower.pypower.idx_bus import BASE_KV, VM, VA, BUS_TYPE, BUS_AREA, ZONE, VMAX, VMIN, PQ
 from pandapower.pypower.idx_bus_dc import DC_BUS_AREA, DC_VM, DC_ZONE, DC_VMAX, DC_VMIN, DC_P, DC_BASE_KV, DC_BUS_TYPE
 from pandapower.pypower.idx_bus_sc import C_MIN, C_MAX
@@ -1157,7 +1157,36 @@ def _calc_impedance_parameter(net, ppc):
     branch[f:t, RATE_A] = net.impedance["sn_mva"].values
     branch[f:t, F_BUS] = bus_lookup[net.impedance["from_bus"].values]
     branch[f:t, T_BUS] = bus_lookup[net.impedance["to_bus"].values]
-    branch[f:t, BR_STATUS] = net["impedance"]["in_service"].values
+    neglected = _neglected_series_capacitors(net)
+    branch[f:t, BR_STATUS] = net["impedance"]["in_service"].values & ~neglected
+    if net._options.get("mode") == "sc":
+        branch[f:t, SERIES_CAPACITOR] = _series_capacitors(net) & ~neglected
+
+
+def _flag(df, column):
+    """Whether each row of df is marked True in column; an absent column or NaN is not."""
+    marks = df.get(column)
+    return np.zeros(len(df), dtype=bool) if marks is None else marks.eq(True).values
+
+
+def _series_capacitors(net):
+    """Whether each impedance is a series capacitor: marked series_capacitor."""
+    return _flag(net.impedance, "series_capacitor")
+
+
+def _neglected_series_capacitors(net):
+    """
+    Whether each impedance is a series capacitor neglected in the short circuit: equipped with a voltage limiter
+    (voltage_limiter), in service between buses in service, and calc_sc(limited_series_capacitors="neglected")
+    (IEC 60909-0:2016, 6.12).
+    """
+    impedance = net.impedance
+    if net._options.get("limited_series_capacitors") != "neglected" or not len(impedance):
+        return np.zeros(len(impedance), dtype=bool)
+    bus_in_service = net.bus.in_service
+    return (_series_capacitors(net) & _flag(impedance, "voltage_limiter") &
+            impedance.in_service.values.astype(bool) & bus_in_service.loc[impedance.from_bus].values.astype(bool) &
+            bus_in_service.loc[impedance.to_bus].values.astype(bool))
 
 
 def _calc_tcsc_parameter(net, ppc):
@@ -1588,9 +1617,7 @@ def _power_station_units(net):
     unit, why = np.full(len(gen), -1, dtype=np.int64), np.full(len(gen), "", dtype=object)
     without_kt = {}
     for table in ("trafo", "trafo3w"):
-        marks = net[table].get("power_station_unit")
-        without_kt[table] = np.zeros(len(net[table]), dtype=bool) if marks is None else \
-            marks.fillna(False).values.astype(bool)
+        without_kt[table] = _flag(net[table], "power_station_unit")
     rows = np.flatnonzero(net["_is_elements"]["gen"])  # the generators in service
     if not len(rows):
         return unit, why, without_kt

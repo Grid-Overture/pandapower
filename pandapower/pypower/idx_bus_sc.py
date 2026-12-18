@@ -63,4 +63,7 @@ BS_IN = start + 38
 GS_P_IN = start + 39
 BS_P_IN = start + 40
 
-bus_cols_sc = 41
+# why kappa is not computed at a faulted bus, or how series capacitors are in it (a code of results.KAPPA_NOTES)
+KAPPA_NOTE = start + 41
+
+bus_cols_sc = 42
