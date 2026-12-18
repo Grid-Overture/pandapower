@@ -6,16 +6,13 @@
 from copy import deepcopy
 import numpy as np
 import pandas as pd
-from scipy.sparse import csr_matrix
-from scipy.sparse.csgraph import connected_components
 
 from pandapower.pd2ppc import _pd2ppc, _ppc2ppci
 from pandapower.pd2ppc_zero import _earthed, _neutral_per_winding, _ohm, _trafo3w_windings, EARTHED_STAR, DELTA, \
     ZIGZAG
 from pandapower.auxiliary import _add_auxiliary_elements, _sum_by_group
 from pandapower.build_branch import get_trafo_values, _transformer_correction_factor, _generator_correction_factor, \
-    _power_station_units, _calculate_sc_voltages_of_equivalent_transformers_zero_sequence, ZERO_SEQUENCE_COLUMNS, \
-    _neglected_series_capacitors
+    _power_station_units, _calculate_sc_voltages_of_equivalent_transformers_zero_sequence, ZERO_SEQUENCE_COLUMNS
 from pandapower.build_bus import _add_admittance_at_fc, _is_low_voltage, _keep_sc_admittance
 from pandapower.pypower.idx_bus import GS, BS, BASE_KV, BUS_TYPE, NONE
 from pandapower.pypower.idx_brch import BR_X, BR_R, T_BUS, F_BUS, BR_STATUS
@@ -49,37 +46,10 @@ def _init_ppc(net):
     _add_gen_sc_z_kg_ks(net, ppc)
     _add_sgen_sc_z(net, ppc)
     _add_ward_sc_z(net, ppc)
-    _add_neglected_series_capacitors(net, ppc)
 
     ppci = _ppc2ppci(ppc, net)
 
     return ppc, ppci
-
-
-# the beginning of the note of the buses where series capacitors with a voltage limiter are neglected
-NEGLECTED_SERIES_CAPACITORS = "series capacitors with a voltage limiter neglected"
-
-
-def _add_neglected_series_capacitors(net, ppc):
-    """
-    The series capacitors neglected with their voltage limiter (IEC 60909-0:2016, 6.12): a warning, and
-    ppc["neglected_series_capacitors"], (the note, whether each ppc bus is in a connected part that holds one), for
-    res_bus_sc.note, since Ik'' can come out low there.
-    """
-    rows = _neglected_series_capacitors(net)
-    if not rows.any():
-        return
-    note = "%s (IEC 60909-0:2016, 6.12): Ik'' can come out low: impedance %s" % (
-        NEGLECTED_SERIES_CAPACITORS, ", ".join(map(str, net.impedance.index[rows])))
-    logger.warning(note)
-    branch, n = ppc["branch"].real, ppc["bus"].shape[0]
-    on = branch[:, BR_STATUS] > 0
-    links = csr_matrix((np.ones(on.sum()), (branch[on, F_BUS].astype(np.int64), branch[on, T_BUS].astype(np.int64))),
-                       shape=(n, n))
-    _, part = connected_components(links, directed=False)
-    held = part[net._pd2ppc_lookups["bus"][net.impedance.from_bus.values[rows]]]
-    ppc["neglected_series_capacitors"] = (note, np.isin(part, held))
-
 
 def _check_sc_data_integrity(net):
     if not net.gen.empty:

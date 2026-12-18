@@ -10,14 +10,14 @@ from pandapower.pypower.idx_brch_sc import IKSS_F, IKSS_T, IP_F, IP_T, ITH_F, IT
     VKSS_MAGN_F, VKSS_MAGN_T, VKSS_ANGLE_F, VKSS_ANGLE_T, IKSS_ANGLE_F, IKSS_ANGLE_T
 from pandapower.pypower.idx_bus_sc import IKSS1, IP, ITH, IKSS2, R_EQUIV_OHM, X_EQUIV_OHM, SKSS, IKSS_SEQ0, \
     PHI_IKSS_SEQ0_DEGREE, IKSS_SEQ1, PHI_IKSS_SEQ1_DEGREE, IKSS_SEQ2, PHI_IKSS_SEQ2_DEGREE, SC_NOTE, R_EQUIV, \
-    X_EQUIV, EARTH_PATH, KAPPA_NOTE
+    X_EQUIV, EARTH_PATH, KAPPA, RX_KAPPA, X_KAPPA
 from pandapower.pypower.idx_bus import BUS_TYPE, BASE_KV, NONE
 from pandapower.results_branch import _copy_switch_results_from_branches
 from pandapower.results import BRANCH_RESULTS_KEYS
 from pandapower.shortcircuit.currents import _phase_currents, NO_EARTH_PATH, SOLVED_AS_2PH, ZERO_UNSOLVED, \
     IMPEDANCES_CANCEL, ZERO_DATA, ZERO_NOT_HELD, _switch_ends
 from pandapower.shortcircuit.impedance import EQUIPMENT, LINE_CAPACITANCE
-from pandapower.shortcircuit.kappa import BYPASSED_AT_FC, KEPT_IN_RX, RESONANT, NEGATIVE_RX, NOT_FINITE
+from pandapower.shortcircuit.kappa import _kappa
 from pandapower.shortcircuit.ppc_conversion import NAMED_ELEMENTS
 
 import logging
@@ -35,18 +35,6 @@ SC_NOTES = {
 }
 # res_bus_sc.earth_path of each EARTH_PATH; "none" where the note says there is no path to earth
 EARTH_PATHS = {EQUIPMENT: "equipment", LINE_CAPACITANCE: "line capacitance"}
-# res_bus_sc.kappa_note of each KAPPA_NOTE
-KAPPA_NOTES = {
-    BYPASSED_AT_FC: "kappa with the series capacitors bypassed at fc: IEC 60909-0:2016 gives no rule for them",
-    KEPT_IN_RX: "kappa with the series capacitors in Rk/Xk: IEC 60909-0:2016 gives no rule for them",
-    RESONANT: "ip and ith not computed: a series capacitor at or above the reactance it sees from its terminals "
-              "(a natural frequency at or above f)",
-    NEGATIVE_RX: "ip and ith not computed: the equivalent impedance for kappa has a negative resistance or a "
-                 "reactance of zero or less",
-    NOT_FINITE: "ip and ith not computed: the check of the series capacitors is not finite",
-}
-# the notes of res_bus_sc.note saying why Ik'' is not computed at a bus that no other note joins
-IKSS_NOT_COMPUTED = ("no source in service", "not connected to a source", "out of service")
 
 
 def _copy_result_to_ppci_orig(ppci_orig, ppci, ppci_bus, calc_options):
@@ -76,16 +64,17 @@ def _copy_result_to_ppci_orig(ppci_orig, ppci, ppci_bus, calc_options):
             # added new calculation values:
             branch_results_cols_add = [IKSS_ANGLE_F, IKSS_ANGLE_T, PKSS_F, QKSS_F, PKSS_T, QKSS_T,
                                        VKSS_MAGN_F, VKSS_MAGN_T, VKSS_ANGLE_F, VKSS_ANGLE_T]
+            # an ip or ith of kappa inf (kappa._kappa) stays inf
             if case == "max":
                 ppci_orig["branch"][:, branch_results_cols] =\
-                    np.maximum(np.nan_to_num(ppci["branch"][:, branch_results_cols]),
-                               np.nan_to_num(ppci_orig["branch"][:, branch_results_cols]))
+                    np.maximum(np.nan_to_num(ppci["branch"][:, branch_results_cols], posinf=np.inf),
+                               np.nan_to_num(ppci_orig["branch"][:, branch_results_cols], posinf=np.inf))
                 # excluding new values from nan to num
                 ppci_orig["branch"][:, branch_results_cols_add] = ppci["branch"][:, branch_results_cols_add]
             else:
                 ppci_orig["branch"][:, branch_results_cols] =\
-                    np.minimum(np.nan_to_num(ppci["branch"][:, branch_results_cols], nan=1e10),
-                               np.nan_to_num(ppci_orig["branch"][:, branch_results_cols], nan=1e10))
+                    np.minimum(np.nan_to_num(ppci["branch"][:, branch_results_cols], nan=1e10, posinf=np.inf),
+                               np.nan_to_num(ppci_orig["branch"][:, branch_results_cols], nan=1e10, posinf=np.inf))
                 # excluding new values from nan to num
                 ppci_orig["branch"][:, branch_results_cols_add] = ppci["branch"][:, branch_results_cols_add]
 
@@ -141,8 +130,9 @@ def _get_bus_results(net, ppc, ppc_0, bus):
         net.res_bus_sc["ip_ka"] = ppc["bus"][ppc_index, IP]
     if net._options["ith"]:
         net.res_bus_sc["ith_ka"] = ppc["bus"][ppc_index, ITH]
-    if net._options["ip"] or net._options["ith"]:
-        net.res_bus_sc["kappa_note"] = _kappa_notes(net, ppc["bus"][ppc_index, KAPPA_NOTE])
+    if net._options["kappa"] and net._options["fault"] in ("2ph", "3ph"):
+        # the faults to earth give no ip nor ith
+        _warn_kappa_beyond_formula(net, ppc, ppc_index, bus)
 
     # Export also equivalent rk, xk on the calculated bus
     net.res_bus_sc["rk_ohm"] = ppc["bus"][ppc_index, R_EQUIV_OHM]
@@ -158,19 +148,24 @@ def _get_bus_results(net, ppc, ppc_0, bus):
     net.res_bus_sc = net.res_bus_sc.loc[bus, :]
 
 
-def _kappa_notes(net, codes):
+def _warn_kappa_beyond_formula(net, ppc, ppc_index, bus):
     """
-    res_bus_sc.kappa_note of each KAPPA_NOTE in codes, "" where there is none and where Ik'' is not computed; a
-    warning names the buses without ip and ith.
+    One warning naming the faulted buses where formula (57) on the R/X behind kappa (RX_KAPPA) is above 2, inf
+    beyond float64, or where the X behind it (X_KAPPA) is 0 or below: no kappa with X = 0 (NaN), and 2 with R = 0
+    and X < 0. It states kappa, as given (method B's limited), and the R/X.
     """
-    note = np.array([KAPPA_NOTES.get(code, "") if code == code else "" for code in codes], dtype=object)
-    note[np.isnan(net.res_bus_sc["ikss_ka"].values)] = ""
-    buses = net.bus.index[np.isin(codes, (RESONANT, NEGATIVE_RX, NOT_FINITE)) & (note != "")]
-    if len(buses):
-        more = len(buses) - NAMED_ELEMENTS
-        logger.warning("ip and ith not computed at bus %s%s: see res_bus_sc.kappa_note" % (
-            ", ".join(map(str, buses[:NAMED_ELEMENTS])), " and %d more" % more if more > 0 else ""))
-    return note
+    rx, x, kappa = (ppc["bus"][ppc_index, column] for column in (RX_KAPPA, X_KAPPA, KAPPA))
+    with np.errstate(invalid="ignore"):
+        beyond = ((_kappa(rx) > 2) | (x <= 0)) & np.isin(net.bus.index, bus)
+    if not beyond.any():
+        return
+    said = ["%s (X = 0, kappa nan)" % b if xb == 0 else "%s (kappa %.6g, R/X %.6g)" % (b, k, r)
+            for b, k, r, xb in zip(net.bus.index[beyond], kappa[beyond], rx[beyond], x[beyond])]
+    more = len(said) - NAMED_ELEMENTS
+    how = "topology radial" if net._options["topology"] == "radial" else \
+        "method %s" % net._options["kappa_method"].upper()
+    logger.warning("kappa (%s) above 2 or from X <= 0 at bus %s%s" % (
+        how, ", ".join(said[:NAMED_ELEMENTS]), " and %d more" % more if more > 0 else ""))
 
 
 def _get_bus_sequence_results(net, ppc, ppc_0, ppc_index):
@@ -212,12 +207,6 @@ def _get_bus_sequence_results(net, ppc, ppc_0, ppc_index):
         in_service = net.bus["in_service"].values
         note[isolated & in_service] = "not connected to a source"
         note[isolated & ~in_service] = "out of service"
-    if "neglected_series_capacitors" in ppc:
-        # Ik'' can come out low: said after the note there, unless that one says why Ik'' is not computed
-        neglected, held = ppc["neglected_series_capacitors"]
-        joins = held[ppc_index] & ~np.isin(note, IKSS_NOT_COMPUTED) & \
-            ~np.char.startswith(note.astype(str), SC_NOTES[NO_EARTH_PATH])
-        note[joins] = [text + "; " + neglected if text else neglected for text in note[joins]]
     net.res_bus_sc["note"] = note
 
     earth_path = np.full(len(bus), "", dtype=object)

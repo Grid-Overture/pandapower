@@ -97,11 +97,9 @@ def calc_sc(net, bus=None,
 
             - "auto" - topology check for each bus is performed to see if it is supplied over multiple paths
 
-        With ip or ith, res_bus_sc.kappa_note says where kappa, and so ip and ith, is not computed (NaN) and why: a
-        series capacitor at or above the reactance it sees from its terminals, or an equivalent impedance for kappa
-        with a negative resistance or a reactance of zero or less; and where series capacitors are in kappa, for
-        which IEC 60909-0:2016 gives no rule: bypassed in method C's network at fc, or in Rk/Xk with method B and
-        topology "radial". "" elsewhere, and where Ik'' is not computed (see the series capacitors below)
+        With ip or ith, kappa is formula (57) of IEC 60909-0:2016, 1.02 + 0.98 e^(-3 R/X), on whatever R/X results:
+        above 2 where it is negative, inf where its value is beyond float64, and NaN only where X is 0. One warning
+        names the buses where kappa comes from R/X < 0 or X <= 0, with kappa and the R/X
 
         **tk_s** (float, 1) failure clearing time in seconds (only relevant for ith)
 
@@ -200,16 +198,13 @@ def calc_sc(net, bus=None,
             - "neglected" - out of every calculation, its buses joined as by a closed bus-bus switch: "The effect of
               series capacitors can be neglected in the calculation of short-circuit currents, if they are
               equipped with voltage-limiting devices in parallel, acting if a short circuit occurs." (IEC
-              60909-0:2016, 6.12). Its branch results are NaN, and with sequence_results the note of every bus of
-              the connected part that holds one says "series capacitors with a voltage limiter neglected", since
-              Ik'' can come out low, after the note that is there, unless that one says why Ik'' is not computed
+              60909-0:2016, 6.12). Its branch results are NaN
 
         A series capacitor is an impedance marked series_capacitor, with xft_pu < 0, rtf_pu = rft_pu and
-        xtf_pu = xft_pu, between buses of the same vn_kv; another mark raises a ValueError. Nothing else is one: a
-        line or an unmarked impedance of negative reactance, or a star leg of a trafo3w, is scaled to fc as an
-        inductance. An included one stays in Ik'' and every other result; kappa is computed where its reactance is
-        below the one it sees from its terminals, with the sources and the fault shorted at f (with several, where
-        every natural frequency of that network is below f), and not computed where it is not
+        xtf_pu = xft_pu, between buses of the same vn_kv; another mark raises a ValueError. An included one is
+        R - jXC in Ik'' and every other result, and -XC f/fc in method C's network at fc, the reactance of a
+        capacitor there. Nothing else is one: a line or an unmarked impedance of negative reactance, or a star leg
+        of a trafo3w, is scaled to fc as an inductance, -X fc/f
 
     OUTPUT:
 

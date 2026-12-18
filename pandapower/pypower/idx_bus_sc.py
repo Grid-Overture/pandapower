@@ -63,7 +63,9 @@ BS_IN = start + 38
 GS_P_IN = start + 39
 BS_P_IN = start + 40
 
-# why kappa is not computed at a faulted bus, or how series capacitors are in it (a code of results.KAPPA_NOTES)
-KAPPA_NOTE = start + 41
+# the R/X kappa is computed from at a faulted bus, and its X: Rk/Xk and Xk (method B, topology "radial"), or
+# Rc/Xc * fc/f and Xc (method C); NaN where kappa is given (an sgen's)
+RX_KAPPA = start + 41
+X_KAPPA = start + 42
 
-bus_cols_sc = 42
+bus_cols_sc = 43
