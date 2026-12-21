@@ -294,6 +294,7 @@ def _add_ward_sc_z(net, ppc):
         buses, gs, bs = _sum_by_group(ward_buses_ppc, y_ward_pu.real, y_ward_pu.imag)
         ppc["bus"][buses, GS] += gs
         ppc["bus"][buses, BS] += bs
+        _keep_sc_admittance(ppc, element, ward.index, y_ward_pu)
         _add_admittance_at_fc(ppc, ward_buses_ppc, y_ward_pu)
 
 
@@ -344,6 +345,7 @@ def _add_sgen_sc_z(net, ppc):
         bus_idx, sgen_gs, sgen_bs = _sum_by_group(sgen_buses_ppc, y_g_pu.real, y_g_pu.imag)
         ppc['bus'][bus_idx, GS] += sgen_gs
         ppc['bus'][bus_idx, BS] += sgen_bs
+        _keep_sc_admittance(ppc, "sgen", sgen_g.index, y_g_pu)
         _add_admittance_at_fc(ppc, sgen_buses_ppc, y_g_pu)
 
 
@@ -429,6 +431,8 @@ def _add_gen_sc_z_kg_ks(net, ppc):
     # in a fault at its bus, a generator of a unit has its own K_G,S or K_G,SO, and K_S or K_SO in a fault to earth
     own = ks if net._options["fault"] in ("1ph", "2ph-e") else np.where(ps_gen_mask, kg, 1.)
     _keep_sc_admittance(ppc, "gen", gen.index, y_gen_pu / own)
+    # and in a fault outside its power station unit, with the unit's K_S or K_SO (the breaking current, breaking.py)
+    _keep_sc_admittance(ppc, "gen_outside_unit", gen.index, y_gen_pu / ks)
 
     # this includes the Z_G from equation 21 by adding g and b to the ppc bus table
     buses, gs, bs = _sum_by_group(gen_buses_ppc, y_gen_pu.real, y_gen_pu.imag)

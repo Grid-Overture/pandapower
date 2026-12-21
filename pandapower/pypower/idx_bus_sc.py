@@ -68,4 +68,7 @@ BS_P_IN = start + 40
 RX_KAPPA = start + 41
 X_KAPPA = start + 42
 
-bus_cols_sc = 43
+# the factor n of the thermal equivalent short-circuit current (IEC 60909-0:2016, annex A), of I''k / Ik
+N = start + 43
+
+bus_cols_sc = 44

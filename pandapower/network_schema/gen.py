@@ -69,6 +69,36 @@ _gen_columns = {
         description="rated generator cosine phi",
         metadata={"sc": True},
     ),
+    "xdsat_pu": pa.Column(
+        float,
+        pa.Check.gt(0),
+        nullable=True,
+        required=False,
+        description="saturated synchronous reactance, the reciprocal of the saturated no-load short-circuit ratio, in "
+                    "per unit (steady-state short-circuit current)",
+    ),
+    "rotor_type": pa.Column(
+        pd.StringDtype,
+        pa.Check.isin(["turbo_series1", "turbo_series2", "salient_pole1", "salient_pole2"]),
+        nullable=True,
+        required=False,
+        description="rotor and series of the lambda-curves (steady-state short-circuit current)",
+    ),
+    "ikp_ka": pa.Column(
+        float,
+        pa.Check.gt(0),
+        nullable=True,
+        required=False,
+        description="steady-state current at a three-phase terminal short circuit of a generator with compound "
+                    "excitation [kA]",
+    ),
+    "static_exciter": pa.Column(
+        pd.BooleanDtype,
+        nullable=True,
+        required=False,
+        description="whether the generator has a terminal-fed static exciter (breaking and steady-state "
+                    "short-circuit currents)",
+    ),
     "in_service": pa.Column(bool, description="specifies if the generator is in service"),
     "power_station_trafo": pa.Column(
         pd.Int64Dtype,

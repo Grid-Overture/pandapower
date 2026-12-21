@@ -1521,6 +1521,9 @@ def _add_sc_options(
     sequence_results: bool = False,
     branches: dict | None = None,
     limited_series_capacitors: Literal["included", "neglected"] = "included",
+    ib: bool = False,
+    ik: bool = False,
+    tmin_s: float | None = None,
 ) -> None:
     """
     creates dictionary for pf, opf and short circuit calculations from input parameters.
@@ -1544,6 +1547,9 @@ def _add_sc_options(
         "sequence_results": sequence_results,
         "branches": branches,
         "limited_series_capacitors": limited_series_capacitors,
+        "ib": ib,
+        "ik": ik,
+        "tmin_s": tmin_s,
     }
     _add_options(net, options)
 

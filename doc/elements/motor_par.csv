@@ -11,4 +11,5 @@ scaling *;float;:math:`\geq 0`;scaling factor for active and reactive power
 lrc_pu *;float;:math:`\geq 0`; locked rotor current in relation to the rated motor current [pu]
 rx *;float;:math:`\geq 0`;R/X ratio of the motor for short-circuit calculation.
 vn_kv *;float;:math:`\geq 0`; Rated voltage of the motor for short-circuit calculation
+pole_pairs;float;:math:`>` 0;number of pairs of poles of the motor (breaking current of the short-circuit calculation)
 in_service*;boolean;True / False;specifies if the motor is in service.
