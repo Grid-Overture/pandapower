@@ -88,31 +88,36 @@ def calc_sc(net, bus=None,
 
         **ip** (bool, False) if True, calculate aperiodic short-circuit current
 
-        **ith** (bool, False) if True, calculate equivalent thermical short-circuit current Ith. With ik, its factor n
-        is that of IEC 60909-0:2016, annex A, of I''k / Ik at each faulted bus (at its branches too), 1 where Ik is NaN;
-        without ik, n = 1 ("For distribution networks (far-from-generator short circuits) usually n = 1 can be used.",
-        clause 14)
+        **ith** (bool, False)
+            if True, calculate equivalent thermical short-circuit current Ith. With ik, its factor n is that of IEC
+            60909-0:2016, annex A, of I''k / Ik at each faulted bus (at its branches too), 1 where Ik is NaN; without
+            ik, n = 1 ("For distribution networks (far-from-generator short circuits) usually n = 1 can be used.",
+            clause 14)
 
-        **ib** (bool, False) if True, res_bus_sc.ib_ka gives the symmetrical short-circuit breaking current Ib (IEC
-        60909-0:2016, clause 9) at each faulted bus, after the minimum time delay tmin_s; case "max" only. In "3ph",
-        single-fed and multiple single-fed faults sum the contributions of their sources, mu I''kG of synchronous
-        generators and power station units, mu q I''kM of asynchronous motors, mu I''k of wind units with asynchronous
-        generator (sgen of generator_type "async"), I''k of network feeders (ext_grid, ward, xward); multiple-fed faults
-        take Formula (77). The unbalanced faults give Ib = I''k (78) to (80). See shortcircuit.breaking
+        **ib** (bool, False)
+            if True, res_bus_sc.ib_ka gives the symmetrical short-circuit breaking current Ib (IEC 60909-0:2016,
+            clause 9) at each faulted bus, after the minimum time delay tmin_s; case "max" only. In "3ph", single-fed
+            and multiple single-fed faults sum the contributions of their sources, mu I''kG of synchronous generators
+            and power station units, mu q I''kM of asynchronous motors, mu I''k of wind units with asynchronous
+            generator (sgen of generator_type "async"), I''k of network feeders (ext_grid, ward, xward);
+            multiple-fed faults take Formula (77). The unbalanced faults give Ib = I''k (78) to (80). See
+            shortcircuit.breaking
 
-        **ik** (bool, False) if True, res_bus_sc.ik_ka gives the steady-state short-circuit current Ik (IEC
-        60909-0:2016, clause 11) at each faulted bus: lambda IrG of a generator or a unit feeding the fault alone, from
-        gen.xdsat_pu and gen.rotor_type (lambda_max of TR 60909-1:2002, Formula (88), in case "max"; lambda_min in
-        case "min", or Formula (85) with gen.ikp_ka), 0 of asynchronous machines, I''k of network feeders; multiple-fed
-        faults Ib without asynchronous machines (case "max", Formula (90)) or I''kmin (case "min", Formula (91)). The
-        unbalanced faults give Ik = I''k (92) to (95)
+        **ik** (bool, False)
+            if True, res_bus_sc.ik_ka gives the steady-state short-circuit current Ik (IEC 60909-0:2016, clause 11)
+            at each faulted bus: lambda IrG of a generator or a unit feeding the fault alone, from gen.xdsat_pu and
+            gen.rotor_type (lambda_max of TR 60909-1:2002, Formula (88), in case "max"; lambda_min in case "min", or
+            Formula (85) with gen.ikp_ka), 0 of asynchronous machines, I''k of network feeders; multiple-fed faults
+            Ib without asynchronous machines (case "max", Formula (90)) or I''kmin (case "min", Formula (91)). The
+            unbalanced faults give Ik = I''k (92) to (95)
 
-        Ib and Ik are NaN where a source that counts lacks the data it needs (gen.static_exciter, gen.xdsat_pu,
-        gen.rotor_type, gen.cos_phi, motor.pole_pairs), and in case "max" in the parts of the network with a doubly fed
-        or full size converter sgen, whose currents are not held yet; one warning names them
+            Ib and Ik are NaN where a source that counts lacks the data it needs (gen.static_exciter, gen.xdsat_pu,
+            gen.rotor_type, gen.cos_phi, motor.pole_pairs), and in case "max" in the parts of the network with a
+            doubly fed or full size converter sgen, whose currents are not held yet; one warning names them
 
-        **tmin_s** (float, None) the minimum time delay tmin of the breaking current, at least 0.02 s; needed with ib,
-        and with ik in "3ph" case "max"
+        **tmin_s** (float, None)
+            the minimum time delay tmin of the breaking current, at least 0.02 s; needed with ib, and with ik in
+            "3ph" case "max"
 
         **topology** (str, "auto") define option for meshing (only relevant for ip and ith)
 
