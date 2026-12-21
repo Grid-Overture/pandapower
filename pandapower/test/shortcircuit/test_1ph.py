@@ -62,13 +62,13 @@ def test_1ph_shortcircuit():
     # vector groups without "N" have no impact on the 1ph
     results = {
         "Yy": [0.52209347337, 0.74400073149, 0.74563682772, 0.81607276962],
-        "Yyn": [0.52209347337, 2.5145986133, 1.6737892808, 1.1117955913],
+        "Yyn": [0.52209347337, 2.59835421232, 1.71324324436, 1.12965570661],
         "Yd": [0.52209347337, 0.74400073149, 0.74563682772, 0.81607276962],
-        "YNy": [0.6291931171, 0.74400073149, 0.74563682772, 0.81607276962],
-        "YNyn": [0.62623661918, 2.9829679356, 1.8895041867, 1.2075537026],
-        "YNd": [0.75701600162, 0.74400073149, 0.74563682772, 0.81607276962],
+        "YNy": [0.63099016450, 0.74400073149, 0.74563682772, 0.81607276962],
+        "YNyn": [0.62754277871, 2.98920882335, 1.89224039816, 1.20872180360],
+        "YNd": [0.75703997877, 0.74400073149, 0.74563682772, 0.81607276962],
         "Dy": [0.52209347337, 0.74400073149, 0.74563682772, 0.81607276962],
-        "Dyn": [0.52209347337, 3.5054043285, 2.1086590382, 1.2980120038],
+        "Dyn": [0.52209347337, 3.51391321258, 2.11177570848, 1.29918770195],
         "Dd": [0.52209347337, 0.74400073149, 0.74563682772, 0.81607276962]
     }
 
@@ -120,13 +120,13 @@ def test_1ph_shortcircuit_3w():
 def test_1ph_shortcircuit_min():
     results = {
                  "Yy":  [0.52209345151, 0.66680074537, 0.66803609106, 0.72571559085]
-                ,"Yyn": [0.52209345151, 2.40601861813, 1.54211362172, 0.99258179645]
+                ,"Yyn": [0.52209345151, 2.47540030144, 1.57193034581, 1.00510922605]
                 ,"Yd":  [0.52209345151, 0.66680074537, 0.66803609106, 0.72571559085]
-                ,"YNy": [0.62305132639, 0.66680074537, 0.66803609106, 0.72571559085]
+                ,"YNy": [0.62360947733, 0.66680074537, 0.66803609106, 0.72571559085]
                 ,"YNyn":[0.62019004941, 2.90615348290, 1.75300032937, 1.07961489722]
-                ,"YNd": [0.75372631070, 0.66680074537, 0.66803609106, 0.72571559085]
+                ,"YNd": [0.75375262991, 0.66680074537, 0.66803609106, 0.72571559085]
                 ,"Dy":  [0.52209345151, 0.66680074537, 0.66803609106, 0.72571559085]
-                ,"Dyn": [0.52209345151, 3.42429321754, 1.94906060941, 1.15434123431]
+                ,"Dyn": [0.52209345151, 3.43344589766, 1.95195836091, 1.15533445910]
                 ,"Dd":  [0.52209345151, 0.66680074537, 0.66803609106, 0.72571559085]
                }
 #        "Yy": [0.52209346201, 0.66632662571, 0.66756160176, 0.72517293174],
@@ -151,38 +151,55 @@ def test_1ph_shortcircuit_min():
             check_results(net, vc, result)
 
 
+# IEC TR 60909-4:2021, clause 5 (clause 3 of the 2000 edition), Table 4 "Short-circuit impedances and
+# short-circuit currents": I''k and I''k1 in kA at F1, F2 and F3, as printed. The 2000 edition prints I''k1 = 35,64 kA
+# at F1 from "2 Z(1) + Z(0) = (5,902 + j 19,537) mΩ", where 2 x 6,746 + 6,009 = 19,501; the 2021 edition corrects
+# it: "(5,902+ j19,501) mΩ", "35,71kA"
+IEC60909_4_LV_IKSS = {"F1": 34.62, "F2": 34.12, "F3": 6.94}
+IEC60909_4_LV_IKSS_1PH = {"F1": 35.71, "F2": 34.98, "F3": 4.83}
+# "with c = cmax = 1,05 (table 1 of IEC 60909-0)" (3.4.1.1): the low-voltage tolerance of 6 %
+IEC60909_4_LV_TOL_PERCENT = 6
+
+
+def iec60909_example_4():
+    """
+    The low-voltage network of IEC TR 60909-4:2000, clause 3 (figure 6, table 3): T1 and T2 Dyn5 with "R(0)T = RT and
+    X(0)T = 0,95 XT" (3.3.1), and mag0_percent 1e15, the TR giving no magnetizing data.
+    """
+    return from_json(os.path.join(pp_dir, "test", "test_files", "IEC60909-4_example.json"))
+
+
+def assert_as_printed(net, printed, buses=("F1", "F2", "F3")):
+    for name in buses:
+        found = net.res_bus_sc.at[net.bus.index[net.bus.name == name][0], "ikss_ka"]
+        assert round(found, 2) == printed[name], name
+
+
 def test_iec60909_example_4():
-    file = os.path.join(pp_dir, "test", "test_files", "IEC60909-4_example.json")
-    net = from_json(file)
+    net = iec60909_example_4()
     for inv_y in (False, True):
-        calc_sc(net, fault="1ph", inverse_y=inv_y)
-        assert np.isclose(net.res_bus_sc[net.bus.name == "Q"].ikss_ka.values[0], 10.05957231)
-        assert np.isclose(net.res_bus_sc[net.bus.name == "T2LV"].ikss_ka.values[0], 34.467353142)
-        assert np.isclose(net.res_bus_sc[net.bus.name == "F1"].ikss_ka.values[0], 35.53066312)
-        assert np.isclose(net.res_bus_sc[net.bus.name == "F2"].ikss_ka.values[0], 34.89135137)
-        assert np.isclose(net.res_bus_sc[net.bus.name == "F3"].ikss_ka.values[0], 5.0321033105)
-        assert np.isclose(net.res_bus_sc[net.bus.name == "Cable/Line IC"].ikss_ka.values[0], 16.362586813)
+        calc_sc(net, fault="1ph", inverse_y=inv_y, lv_tol_percent=IEC60909_4_LV_TOL_PERCENT)
+        assert_as_printed(net, IEC60909_4_LV_IKSS_1PH)
+        calc_sc(net, fault="3ph", inverse_y=inv_y, lv_tol_percent=IEC60909_4_LV_TOL_PERCENT)
+        assert_as_printed(net, IEC60909_4_LV_IKSS)
 
 
 def test_iec60909_example_4_bus_selection():
-    file = os.path.join(pp_dir, "test", "test_files", "IEC60909-4_example.json")
-    net = from_json(file)
+    net = iec60909_example_4()
     for inv_y in (False, True):
-        calc_sc(net, fault="1ph", inverse_y=inv_y, bus=net.bus[net.bus.name.isin(("F1", "F2"))].index)
-        assert np.isclose(net.res_bus_sc.at[net.bus[net.bus.name == "F1"].index[0], "ikss_ka"], 35.53066312)
-        assert np.isclose(net.res_bus_sc.at[net.bus[net.bus.name == "F2"].index[0], "ikss_ka"], 34.89135137)
+        calc_sc(net, fault="1ph", inverse_y=inv_y, bus=net.bus[net.bus.name.isin(("F1", "F2"))].index,
+                lv_tol_percent=IEC60909_4_LV_TOL_PERCENT)
+        assert_as_printed(net, IEC60909_4_LV_IKSS_1PH, ("F1", "F2"))
 
 
 @pytest.mark.parametrize("inverse_y", (True, False), ids=("Inverse Y", "LU factorization"))
 def test_iec60909_example_4_bus_selection_br_res(inverse_y):
-    file = os.path.join(pp_dir, "test", "test_files", "IEC60909-4_example.json")
-    net = from_json(file)
+    net = iec60909_example_4()
     calc_sc(net, fault="1ph", inverse_y=inverse_y, bus=net.bus[net.bus.name.isin(("F1", "F2"))].index,
-            branch_results=True)
+            branch_results=True, lv_tol_percent=IEC60909_4_LV_TOL_PERCENT)
     calc_sc(net, fault="1ph", inverse_y=inverse_y, bus=net.bus[net.bus.name.isin(("F1", "F2"))].index,
-            branch_results=True, return_all_currents=True)
-    assert np.isclose(net.res_bus_sc.at[net.bus[net.bus.name == "F1"].index[0], "ikss_ka"], 35.53066312)
-    assert np.isclose(net.res_bus_sc.at[net.bus[net.bus.name == "F2"].index[0], "ikss_ka"], 34.89135137)
+            branch_results=True, return_all_currents=True, lv_tol_percent=IEC60909_4_LV_TOL_PERCENT)
+    assert_as_printed(net, IEC60909_4_LV_IKSS_1PH, ("F1", "F2"))
 
 
 @pytest.mark.parametrize("inverse_y", (True, False), ids=("Inverse Y", "LU factorization"))
@@ -280,9 +297,10 @@ def iec_60909_4_t1():
     create_bus(net, vn_kv=110.)
     create_bus(net, vn_kv=20.)
 
+    # IEC TR 60909-4 gives T1 no magnetizing data: mag0_percent of 1e15 leaves the T without its magnetizing leg
     t1 = create_transformer_from_parameters(net, 0, 1, sn_mva=150, pfe_kw=0, i0_percent=0, vn_hv_kv=115., vn_lv_kv=21,
                                             vk_percent=16, vkr_percent=0.5, pt_percent=12, oltc=True, vk0_percent=15.2,
-                                            vkr0_percent=0.5, xn_ohm=22, vector_group="YNd", mag0_percent=10000,
+                                            vkr0_percent=0.5, xn_ohm=22, vector_group="YNd", mag0_percent=1e15,
                                             mag0_rx=0, si0_hv_partial=0.5, power_station_unit=True)
     create_gen(net, 1, p_mw=0.85 * 150, vn_kv=21, xdss_pu=0.14, rdss_ohm=0.002, cos_phi=0.85, sn_mva=150, pg_percent=0,
                power_station_trafo=t1)
@@ -457,9 +475,9 @@ def test_line():
 
 
 def test_trafo():
-    results = {"Yy": [5.248639, 0], "Yyn": [5.248639, 0.812581], "Yd": [5.248639, 0], "Dy": [5.248639, 0],
-               "Dd": [5.248639, 0], "Dyn": [5.248639, 17.245191], "YNd": [6.324033, 0], "YNy": [5.265657, 0],
-               "YNyn": [5.265737, 14.413729]}
+    results = {"Yy": [5.248639, 0], "Yyn": [5.248639, 0.854311], "Yd": [5.248639, 0], "Dy": [5.248639, 0],
+               "Dd": [5.248639, 0], "Dyn": [5.248639, 17.253467], "YNd": [6.325614, 0], "YNy": [5.266560, 0],
+               "YNyn": [5.266560, 14.416208]}
 
     for vc in results.keys():
         net = create_empty_network(sn_mva=1)

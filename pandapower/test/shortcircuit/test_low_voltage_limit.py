@@ -105,7 +105,10 @@ def test_every_fault_in_a_meshed_network(lv_tol_percent, case, fault, inverse_y)
     # in ohm at 10 kV; the Dyn transformers earth the 1 kV side alone
     z_q, z_t = z_grid(case, 10.), k_t(True, lv_tol_percent, case) * z_trafo(10.)
     z_1 = {far: z_q + 1 / (1 / Z_LINE + 1 / (2 * z_t)), lv: z_q + 1 / (1 / z_t + 1 / (Z_LINE + z_t))}
-    z_0 = {far: z_q + 3 * Z_LINE, lv: z_t / 2}
+    # each Dyn's T from its star: its leg, then the delta's leg in parallel with the magnetizing leg, all with K_T
+    z_mag = k_t(True, lv_tol_percent, case) * 1j * VK / 100 * 10. ** 2 / S_T
+    z_t0 = 0.1 * z_t + 1 / (1 / (0.9 * z_t) + 1 / z_mag)
+    z_0 = {far: z_q + 3 * Z_LINE, lv: z_t0 / 2}
     for bus, vn_kv, low in ((far, 10., False), (lv, 1., True)):
         z1, z0 = (z[bus] * (vn_kv / 10.) ** 2 for z in (z_1, z_0))
         # the current of the fault; of "2ph-e", its current to earth (formulas (33), (45), (54) and (50))

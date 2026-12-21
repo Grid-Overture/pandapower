@@ -22,6 +22,9 @@ The zero-sequence network of the faults to earth, against IEC 60909-0:2016 worke
   two-phase faults are as they were;
 - a line, an impedance or a transformer fed from one end alone, whichever it is, is checked the same, and one
   that carries nothing needs no zero-sequence data, not even the columns;
+- a two-winding transformer is its T model reduced by the connection of each winding, the same in the "pi" and
+  the "t" model, K_T correcting its three legs (the leakage and the magnetizing leg) and not 3 Z_N; a transformer
+  out of service is as none, and the order of the transformers changes nothing;
 - a transformer's magnetizing data at their limits (mag0_percent 0, si0_hv_partial 0 or 1) are its T model with a
   leg of no impedance, not computed only where an earthed winding is left with no impedance to earth;
 - earth_path tells whether equipment earths the part of the zero sequence a bus is in, the lines' capacitance
@@ -88,6 +91,29 @@ def trafo_z0(vn_kv, vk0_percent=11., vkr0_percent=0.5, sn_mva=40., case="max"):
     return z * (k_t() if case == "max" else 1.)
 
 
+def magnetizing_z0(vn_kv, mag0_percent=100., vk0_percent=11., sn_mva=40., case="max", k=None):
+    """A transformer's magnetizing leg in ohms at vn_kv (mag0_rx 0), with K_T in the maximum case or the factor k."""
+    z = 1j * mag0_percent / 100 * vk0_percent / 100 * vn_kv ** 2 / sn_mva
+    return z * (k if k is not None else k_t() if case == "max" else 1.)
+
+
+def star_side_z0(vector_group, vn_kv, si0_hv_partial=0.9, mag0_percent=100., case="max", zn=0., **data):
+    """
+    The Z(0) in ohms at vn_kv of a Dyn, YNd, Yyn or YNy transformer seen from its earthed star, its T reduced by the
+    other winding (IEC 60909-0:2016, 6.3.3: K_T on the whole T, not on the star's 3 Z_N, zn): the star's leg, then
+    the magnetizing leg in parallel with a delta's leg, or alone behind an unearthed star.
+    """
+    k = data.pop("k", None)
+    leakage = trafo_z0(vn_kv, case=case, **data) if k is None else k * trafo_z0(vn_kv, case="min", **data)
+    data.pop("vkr0_percent", None)
+    star = magnetizing_z0(vn_kv, mag0_percent, case=case, k=k, **data)
+    hv_share = si0_hv_partial * leakage
+    own, other = (hv_share, leakage - hv_share) if vector_group in ("YNd", "YNy") else (leakage - hv_share, hv_share)
+    if vector_group in ("Dyn", "YNd"):
+        return own + zn + (0. if other == 0 or star == 0 else parallel(other, star))
+    return own + zn + star
+
+
 def single_phase(res, c, vn_kv):
     """IEC 60909-0:2016, eq. (54), from the Z(1) and Z(0) the results give."""
     return SQRT3 * c * vn_kv / abs(2 * complex(res.rk_ohm, res.xk_ohm) + complex(res.rk0_ohm, res.xk0_ohm))
@@ -127,7 +153,7 @@ def test_unearthed_machines_on_one_bus_give_no_path_to_earth(count, inverse_y):
     assert res.rk0_ohm == np.inf
     assert res.note == SC_NOTES[NO_EARTH_PATH]
     # the high-voltage side sees the grid and the YN winding, as without the machines
-    z0 = 1 / (1 / grid_impedances(C_MAX)[1] + 1 / trafo_z0(110.))
+    z0 = 1 / (1 / grid_impedances(C_MAX)[1] + 1 / star_side_z0("YNd", 110.))
     assert np.isclose(zero_impedance(net.res_bus_sc.loc[hv]), z0, rtol=1e-10, atol=0)
 
     calc_sc(net, fault="2ph", case="max", inverse_y=inverse_y)
@@ -160,11 +186,11 @@ def test_a_delta_side_of_several_buses_has_no_path_to_earth_in_any_bus_order(ord
     res = net.res_bus_sc
     for bus in (lv, mv2):
         assert res.ikss_ka.at[bus] == 0. and res.note.at[bus] == SC_NOTES[NO_EARTH_PATH]
-    z0_hv = 1 / (1 / grid_impedances(C_MAX)[1] + 1 / trafo_z0(110.))
+    z0_hv = 1 / (1 / grid_impedances(C_MAX)[1] + 1 / star_side_z0("YNd", 110.))
     assert np.isclose(zero_impedance(res.loc[hv]), z0_hv, rtol=1e-10, atol=0)
     assert np.isclose(res.ikss_ka.at[hv], single_phase(res.loc[hv], C_MAX, 110.), rtol=1e-12, atol=0)
     # the Dyn transformer earths the 0.4 kV bus alone, K_T with the cmax of its low-voltage side
-    z0_lv2 = complex(1, np.sqrt(35)) / 100 * 0.4 ** 2 / 0.63 * k_t(6, 1, c=1.1)
+    z0_lv2 = star_side_z0("Dyn", 0.4, vk0_percent=6., vkr0_percent=1., sn_mva=0.63, k=k_t(6, 1, c=1.1))
     assert np.isclose(zero_impedance(res.loc[lv2]), z0_lv2, rtol=1e-10, atol=0)
     assert np.isclose(res.ikss_ka.at[lv2], single_phase(res.loc[lv2], 1.1, 0.4), rtol=1e-12, atol=0)
     assert (res.note.loc[[hv, lv2]] == "").all()
@@ -254,7 +280,7 @@ def test_each_transformer_takes_its_own_zero_sequence_or_its_own_positive_one(fi
     net, buses = two_transformers(first, second)
     calc_sc(net, fault="1ph", case="max", inverse_y=False)
     for bus, (vk0_percent, vkr0_percent) in zip(buses, (first, second)):
-        expected = trafo_z0(20., vk0_percent or 12., vkr0_percent or 0.5)
+        expected = star_side_z0("Dyn", 20., vk0_percent=vk0_percent or 12., vkr0_percent=vkr0_percent or 0.5)
         assert np.isclose(zero_impedance(net.res_bus_sc.loc[bus]), expected, rtol=1e-10, atol=0)
 
 
@@ -304,7 +330,7 @@ def by_hand(vector_group, neutral, case, si0_hv_partial, vn_hv_kv, vn_lv_kv):
     grid1_hv, grid0_hv = grid1_hv / ratio ** 2, grid0_hv / ratio ** 2
     z1 = trafo_z0(vn_lv_kv, vk0_percent=12., case=case)
     leakage = trafo_z0(vn_lv_kv, case=case)
-    star = 0.11j * vn_lv_kv ** 2 / 40.  # vk0_percent x mag0_percent, without K_T
+    star = magnetizing_z0(vn_lv_kv, case=case)  # vk0_percent x mag0_percent, with K_T as the leakage
     zn_hv, zn_lv = neutral_impedances(neutral)
     zn_hv, zn_lv = 3 * zn_hv / ratio ** 2, 3 * zn_lv
     hv_leg, lv_leg = si0_hv_partial * leakage + zn_hv, (1 - si0_hv_partial) * leakage + zn_lv
@@ -314,9 +340,11 @@ def by_hand(vector_group, neutral, case, si0_hv_partial, vn_hv_kv, vn_lv_kv):
         at_lv = lv_leg + parallel(star, hv_leg + grid0_hv)
         through = {"hv": star / (star + lv_leg + grid0_lv) * ratio, "lv": star / (star + hv_leg + grid0_hv) / ratio}
     else:
-        at_hv = {"YNd": leakage + zn_hv, "YNy": leakage + star + zn_hv}.get(
+        # the other winding's leg without its neutral impedance: a delta's closed to earth, an unearthed star's open
+        other_hv, other_lv = si0_hv_partial * leakage, (1 - si0_hv_partial) * leakage
+        at_hv = {"YNd": hv_leg + parallel(other_lv, star), "YNy": hv_leg + star}.get(
             vector_group, hv_leg if vector_group.startswith("Z") else np.inf)
-        at_lv = {"Dyn": leakage + zn_lv, "Yyn": leakage + star + zn_lv, "ZNyn": lv_leg + star,
+        at_lv = {"Dyn": lv_leg + parallel(other_hv, star), "Yyn": lv_leg + star, "ZNyn": lv_leg + star,
                  "Yzn": ((1 - si0_hv_partial) * leakage + star) / 1.1547 + zn_lv}.get(vector_group, np.inf)
     found = {}
     for side, grid1, beyond1, grid0, at, scale in (("hv", grid1_hv, grid1_lv, grid0_hv, at_hv, ratio ** 2),
@@ -424,7 +452,8 @@ def test_one_neutral_impedance_is_the_earthed_windings_and_the_high_voltage_ones
 def test_a_transformers_z0_by_hand_off_its_rated_ratio(vector_group, case, unit, neutral):
     """
     A 120/21 kV transformer between networks of 110 and 20 kV: each winding's leakage and its 3 Z_N on its own side,
-    the leakage with K_T or, in a power station unit, K_SO (IEC 60909-0:2016, eq. 24), neither of them on 3 Z_N.
+    the leakage and the magnetizing leg with K_T or, in a power station unit, K_SO (IEC 60909-0:2016, eq. 24),
+    neither of them on 3 Z_N.
     """
     net = create_empty_network(sn_mva=10)
     hv, lv = create_bus(net, 110), create_bus(net, 20)
@@ -440,7 +469,7 @@ def test_a_transformers_z0_by_hand_off_its_rated_ratio(vector_group, case, unit,
     if case == "max":
         k = 110. / 20. * 21. / 120. * k_g() if unit else k_t()
     z_hv, z_lv = (k * trafo_z0(vn_kv, case="min") for vn_kv in (120., 21.))
-    z_mag = 0.11j * 120. ** 2 / 40.  # vk0_percent x mag0_percent, without a factor
+    z_mag = magnetizing_z0(120., k=k)  # vk0_percent x mag0_percent, with the leakage's factor
     zn_hv, zn_lv = (3 * complex(*n.values()) if neutral else 0. for n in (HV_NEUTRAL, LV_NEUTRAL))
     z_grid = grid_impedances(c, s_sc_mva=2000. if case == "max" else 1500.)[1]
     ratio = (120. / 21.) ** 2
@@ -449,9 +478,10 @@ def test_a_transformers_z0_by_hand_off_its_rated_ratio(vector_group, case, unit,
         return 1 / (1 / z_grid + 1 / z)
 
     star = (0.1 * z_hv + z_mag) / ratio
-    at_hv = {"YNd": z_hv + zn_hv, "YNyn": 0.9 * z_hv + zn_hv + z_mag, "ZNd": 0.9 * z_hv + zn_hv,
-             "ZNy": 0.9 * z_hv + zn_hv, "ZNyn": 0.9 * z_hv + zn_hv}
-    at_lv = {"Dyn": z_lv + zn_lv, "ZNyn": star + zn_lv, "Yzn": star / 1.1547 + zn_lv,
+    at_hv = {"YNd": 0.9 * z_hv + zn_hv + parallel(0.1 * z_hv, z_mag), "YNyn": 0.9 * z_hv + zn_hv + z_mag,
+             "ZNd": 0.9 * z_hv + zn_hv, "ZNy": 0.9 * z_hv + zn_hv, "ZNyn": 0.9 * z_hv + zn_hv}
+    at_lv = {"Dyn": 0.1 * z_lv + zn_lv + parallel(0.9 * z_lv, z_mag / ratio), "ZNyn": star + zn_lv,
+             "Yzn": star / 1.1547 + zn_lv,
              "YNyn": (0.1 * z_hv + 1 / (1 / z_mag + 1 / (0.9 * z_hv + zn_hv + z_grid))) / ratio + zn_lv}
     for bus, expected in ((hv, with_grid(at_hv[vector_group]) if vector_group in at_hv else z_grid),
                           (lv, at_lv.get(vector_group))):
@@ -704,12 +734,12 @@ def test_a_zigzag_transformer_earths_only_the_buses_it_is_connected_to(fault, ve
     """
     Against a Dd transformer, which has no zero sequence, and at each bus the zigzag transformer is connected to an
     earthing impedance of its Z(0) there: the zigzag's share si0_hv_partial = 0.9 of the leakage at the hv bus, and
-    a ZNyn's star, the rest in series with the magnetising impedance (vk0_percent x mag0_percent, no K_T), at the lv
-    bus. A transformer with a bus out of service is taken out whole.
+    a ZNyn's star, the rest in series with the magnetising impedance (vk0_percent x mag0_percent, with K_T), at the
+    lv bus. A transformer with a bus out of service is taken out whole.
     """
     z0 = {"hv": 0.9 * trafo_z0(110.)}
     if vector_group == "ZNyn":
-        z0["lv"] = 0.1 * trafo_z0(20.) + 0.11j * 20. ** 2 / 40.
+        z0["lv"] = 0.1 * trafo_z0(20.) + magnetizing_z0(20.)
     expected, buses = between_two_grids("Dd", state)
     for side in CONNECTED_ENDS[state]:
         if side in z0:
@@ -828,12 +858,12 @@ def test_a_ynyn_transformer_at_the_limits_of_its_magnetizing_data_is_its_t_model
     net.trafo["mag0_percent"], net.trafo["si0_hv_partial"] = mag0_percent, si0_hv_partial
     calc_sc(net, fault=fault, case="max", inverse_y=False, sequence_results=True)
     # the T in ohms at 110 kV: the leakage with K_T between the two legs, each with its winding's 3 Z_N whole, and the
-    # star's impedance without K_T
+    # star's impedance with K_T
     to_lv = (20. / 110.) ** 2
     zn_hv, zn_lv = neutral_impedances(neutral)
     hv_leg = si0_hv_partial * trafo_z0(110.) + 3 * zn_hv
     lv_leg = (1 - si0_hv_partial) * trafo_z0(110.) + 3 * zn_lv / to_lv
-    star = mag0_percent / 100 * 0.11j * 110. ** 2 / 40.
+    star = magnetizing_z0(110., mag0_percent)
     grids = {"hv": grid_impedances(C_MAX)[1], "lv": grid_impedances(C_MAX, vn_kv=20.)[1] / to_lv}
     if state == "connected":
         expected = {"hv": parallel(grids["hv"], hv_leg + parallel(star, lv_leg + grids["lv"])),
@@ -858,9 +888,9 @@ def test_a_yzn_transformer_at_the_limits_of_its_magnetizing_data_is_its_t_model(
     net, buses = between_two_grids("Yzn", **neutral)
     net.trafo["mag0_percent"], net.trafo["si0_hv_partial"] = mag0_percent, si0_hv_partial
     calc_sc(net, fault=fault, case="max", inverse_y=False, sequence_results=True)
-    # its lv leg in series with the star's impedance, with pandapower's factor 1.1547 on the admittance, and 3 Z_N
-    # without it
-    to_earth = ((1 - si0_hv_partial) * trafo_z0(20.) + mag0_percent / 100 * 0.11j * 20. ** 2 / 40.) / 1.1547 + \
+    # its lv leg in series with the star's impedance, both with K_T, with pandapower's factor 1.1547 on the admittance,
+    # and 3 Z_N without either
+    to_earth = ((1 - si0_hv_partial) * trafo_z0(20.) + magnetizing_z0(20., mag0_percent)) / 1.1547 + \
         3 * neutral_impedances(neutral)[1]
     hv, lv = grid_impedances(C_MAX)[1], parallel(grid_impedances(C_MAX, vn_kv=20.)[1], to_earth)
     assert zero_impedance(net.res_bus_sc.loc[buses["hv"]]) == pytest.approx(hv, rel=1e-9)
@@ -871,7 +901,8 @@ BOTH, MAG0, SI0 = "mag0_percent, si0_hv_partial", "mag0_percent", "si0_hv_partia
 
 
 @pytest.mark.parametrize("vector_group, mag0_percent, si0_hv_partial, named", [
-    ("YNyn", 0., 0., BOTH), ("YNyn", 0., 1., MAG0), ("Yzn", 0., 1., MAG0), ("ZNyn", 100., 0., SI0),
+    ("YNyn", 0., 0., BOTH), ("YNyn", 0., 1., MAG0), ("Yzn", 0., 1., MAG0), ("Dyn", 0., 1., MAG0),
+    ("Yyn", 0., 1., MAG0), ("YNd", 0., 0., BOTH), ("YNy", 0., 0., BOTH), ("ZNyn", 100., 0., SI0),
     ("ZNyn", 0., 0., SI0), ("ZNyn", 0., 1., MAG0), ("ZNd", 100., 0., SI0), ("ZNy", 100., 0., SI0),
     ("Zd", 0., 0., SI0)])
 @pytest.mark.parametrize("other_neutral", [False, True])
@@ -890,19 +921,41 @@ def test_a_transformer_left_with_no_impedance_to_earth_is_named(
     assert (net.res_bus_sc.ikss_ka > 0).all() and (net.res_bus_sc.note == "").all()
 
 
+def calculated_in(net, trafo_model, fault="1ph"):
+    """calc_sc in the maximum case with the transformer model trafo_model: "t" takes the superposition method."""
+    if trafo_model == "t":
+        runpp(net, trafo_model="t")
+        calc_sc(net, fault=fault, case="max", use_pre_fault_voltage=True, sequence_results=True)
+    else:
+        calc_sc(net, fault=fault, case="max", inverse_y=False, sequence_results=True)
+    return net.res_bus_sc
+
+
+# the side of the earthed star of the groups of one, whose T a delta or an unearthed star reduces
+ONE_EARTHED_STAR = {"Dyn": "lv", "YNd": "hv", "Yyn": "lv", "YNy": "hv"}
+
+
+@pytest.mark.parametrize("trafo_model", ["pi", "t"])
 @pytest.mark.parametrize("vector_group, mag0_percent, si0_hv_partial", [
-    (group, *limit) for group in ("Dyn", "YNd", "Yyn", "YNy", "Dd") for limit in (*LIMITS, (0., 0.), (0., 1.))])
-def test_the_limits_leave_the_groups_without_a_t_model_as_they_were(vector_group, mag0_percent, si0_hv_partial):
-    # Dyn and YNd are their leakage, Yyn and YNy that in series with the star's impedance
+    (group, *limit) for group in (*ONE_EARTHED_STAR, "Dd") for limit in (*LIMITS, (0., 0.), (0., 1.))])
+def test_the_groups_of_one_earthed_star_at_the_limits_of_their_magnetizing_data_are_their_t_model(
+        vector_group, mag0_percent, si0_hv_partial, trafo_model):
+    # not computed only where the star point is earthed (mag0_percent 0) and the earthed winding's own leg has no
+    # impedance, in both models
     net, buses = between_two_grids(vector_group)
     net.trafo["mag0_percent"], net.trafo["si0_hv_partial"] = mag0_percent, si0_hv_partial
-    calc_sc(net, fault="1ph", case="max", inverse_y=False, sequence_results=True)
-    for side, vn_kv in (("hv", 110.), ("lv", 20.)):
+    res = calculated_in(net, trafo_model)
+    side = ONE_EARTHED_STAR.get(vector_group)
+    if side is not None and mag0_percent == 0 and si0_hv_partial == (0. if side == "hv" else 1.):
+        assert res.ikss_ka.isna().all()
+        assert (res.note == ZERO_DATA_NOTE + "trafo 0 (%s: zero)" % (MAG0 if si0_hv_partial else BOTH)).all()
+        return
+    for bus_side, vn_kv in (("hv", 110.), ("lv", 20.)):
         expected = grid_impedances(C_MAX, vn_kv=vn_kv)[1]
-        if EARTHED_WINDING.get(vector_group) == side:
-            star = mag0_percent / 100 * 0.11j * vn_kv ** 2 / 40. if vector_group in ("Yyn", "YNy") else 0.
-            expected = parallel(expected, trafo_z0(vn_kv) + star)
-        assert zero_impedance(net.res_bus_sc.loc[buses[side]]) == pytest.approx(expected, rel=1e-9)
+        if bus_side == side:
+            expected = parallel(expected, star_side_z0(vector_group, vn_kv, si0_hv_partial, mag0_percent))
+        assert zero_impedance(res.loc[buses[bus_side]]) == pytest.approx(expected, rel=1e-9)
+    assert (res.note == "").all()
 
 
 @pytest.mark.parametrize("vector_group, side, mag0_percent, si0_hv_partial", [
@@ -928,7 +981,9 @@ def test_the_superposition_method_takes_the_limits_in_the_t_model(vector_group, 
         return net.res_bus_sc
 
     res = calculated(mag0_percent, si0_hv_partial)
-    if mag0_percent == 0 and si0_hv_partial in (0, 1) and (vector_group, si0_hv_partial) != ("Yzn", 0):
+    # the earthed winding's own leg without impedance: a YNyn's either, the others' that of their earthed star
+    own_leg = {"YNyn": (0, 1), "Yzn": (1,), "Dyn": (1,), "Yyn": (1,), "YNd": (0,), "YNy": (0,)}[vector_group]
+    if mag0_percent == 0 and si0_hv_partial in own_leg:
         assert res.ikss_ka.isna().all()
         assert (res.note == ZERO_DATA_NOTE + "trafo 0 (%s: zero)" % (MAG0 if si0_hv_partial else BOTH)).all()
     else:
@@ -939,15 +994,96 @@ def test_the_superposition_method_takes_the_limits_in_the_t_model(vector_group, 
 
 @pytest.mark.parametrize("vector_group, side", [
     ("Dyn", "lv"), ("YNd", "hv"), ("Yyn", "lv"), ("YNy", "hv"), ("YNyn", "hv"), ("YNyn", "lv"), ("Yzn", "lv")])
-def test_a_winding_of_no_leakage_nor_magnetizing_impedance_is_its_neutral_impedance_in_the_t_model(vector_group, side):
+@pytest.mark.parametrize("trafo_model", ["pi", "t"])
+def test_a_winding_of_no_leakage_nor_magnetizing_impedance_is_its_neutral_impedance(vector_group, side, trafo_model):
     net, buses = between_two_grids(vector_group, **HV_NEUTRAL, **LV_NEUTRAL)
     net.trafo["mag0_percent"], net.trafo["si0_hv_partial"] = 0., 0. if side == "hv" else 1.
-    runpp(net, trafo_model="t")
-    calc_sc(net, fault="1ph", case="max", use_pre_fault_voltage=True, sequence_results=True)
+    res = calculated_in(net, trafo_model)
     z0_grid = grid_impedances(C_MAX, vn_kv=110. if side == "hv" else 20.)[1]
     zn = 3 * neutral_impedances({**HV_NEUTRAL, **LV_NEUTRAL})[0 if side == "hv" else 1]
-    assert zero_impedance(net.res_bus_sc.loc[buses[side]]) == pytest.approx(parallel(z0_grid, zn), rel=1e-9)
-    assert (net.res_bus_sc.note == "").all()
+    assert zero_impedance(res.loc[buses[side]]) == pytest.approx(parallel(z0_grid, zn), rel=1e-9)
+    assert (res.note == "").all()
+
+
+def transformer_z0(res, side, case="max"):
+    """The Z(0) in ohms of the transformer of between_two_grids at the bus of `side`, without its grid."""
+    c, s_sc_mva = (C_MAX, 2000.) if case == "max" else (1., 1500.)
+    z0_grid = grid_impedances(c, s_sc_mva=s_sc_mva, vn_kv=110. if side == "hv" else 20.)[1]
+    return 1 / (1 / zero_impedance(res) - 1 / z0_grid)
+
+
+@pytest.mark.parametrize("trafo_model", ["pi", "t"])
+@pytest.mark.parametrize("mag0_percent", [100., 500., 10000.])
+@pytest.mark.parametrize("si0_hv_partial", [0.1, 0.5, 0.9])
+@pytest.mark.parametrize("vector_group, side", [
+    *ONE_EARTHED_STAR.items(), ("YNyn", "hv"), ("YNyn", "lv")])
+def test_each_group_of_star_and_delta_windings_is_its_t_model_in_both_transformer_models(
+        vector_group, side, si0_hv_partial, mag0_percent, trafo_model):
+    """
+    The transformer's Z(0) seen from an earthed star, the other end open: its T by hand, K_T on its three legs and
+    not on 3 Z_N, the same in the "pi" and the "t" model.
+    """
+    net, buses = between_two_grids(vector_group, ("lv" if side == "hv" else "hv") + " switch open",
+                                   **HV_NEUTRAL, **LV_NEUTRAL)
+    net.trafo["mag0_percent"], net.trafo["si0_hv_partial"] = mag0_percent, si0_hv_partial
+    res = calculated_in(net, trafo_model)
+    vn_kv = 110. if side == "hv" else 20.
+    zn = 3 * neutral_impedances({**HV_NEUTRAL, **LV_NEUTRAL})[0 if side == "hv" else 1]
+    if vector_group == "YNyn":
+        # its own leg and the star's impedance: the other winding's leg is open behind its switch
+        own = (si0_hv_partial if side == "hv" else 1 - si0_hv_partial) * trafo_z0(vn_kv)
+        expected = own + zn + magnetizing_z0(vn_kv, mag0_percent)
+    else:
+        expected = star_side_z0(vector_group, vn_kv, si0_hv_partial, mag0_percent, zn=zn)
+    assert transformer_z0(res.loc[buses[side]], side) == pytest.approx(expected, rel=1e-9)
+
+
+@pytest.mark.parametrize("vector_group", list(EARTHED_WINDING))
+def test_the_correction_factor_scales_the_whole_t_and_not_the_neutral_impedance(vector_group):
+    # K_T of the maximum case, 1 in the minimum one (IEC 60909-0:2016, 6.3.3)
+    side = "lv" if EARTHED_WINDING[vector_group] == "lv" else "hv"
+    zn = 3 * neutral_impedances({**HV_NEUTRAL, **LV_NEUTRAL})[0 if side == "hv" else 1]
+    found = {}
+    for case in ("max", "min"):
+        net, buses = between_two_grids(vector_group, ("lv" if side == "hv" else "hv") + " switch open",
+                                       **HV_NEUTRAL, **LV_NEUTRAL)
+        calc_sc(net, fault="1ph", case=case, inverse_y=False, sequence_results=True)
+        found[case] = transformer_z0(net.res_bus_sc.loc[buses[side]], side, case)
+    assert found["max"] - zn == pytest.approx(k_t() * (found["min"] - zn), rel=1e-9)
+
+
+@pytest.mark.parametrize("trafo_model", ["pi", "t"])
+@pytest.mark.parametrize("vector_group", ["Dyn", "YNd"])
+def test_a_magnetizing_leg_of_a_million_times_the_leakage_leaves_the_leakage(vector_group, trafo_model):
+    side = ONE_EARTHED_STAR[vector_group]
+    net, buses = between_two_grids(vector_group, ("lv" if side == "hv" else "hv") + " switch open")
+    net.trafo["mag0_percent"] = 1e8
+    res = calculated_in(net, trafo_model)
+    expected = trafo_z0(110. if side == "hv" else 20.)
+    assert transformer_z0(res.loc[buses[side]], side) == pytest.approx(expected, rel=1e-6)
+
+
+@pytest.mark.parametrize("vector_group", list(EARTHED_WINDING))
+def test_a_transformer_out_of_service_is_as_none(vector_group):
+    expected, _ = between_two_grids(vector_group, "out of service")
+    expected.trafo = expected.trafo.drop(index=0)
+    net, _ = between_two_grids(vector_group, "out of service", **HV_NEUTRAL, **LV_NEUTRAL)
+    for n in (expected, net):
+        calc_sc(n, fault="1ph", case="max", inverse_y=False, sequence_results=True)
+    pd.testing.assert_frame_equal(net.res_bus_sc, expected.res_bus_sc)
+
+
+@pytest.mark.parametrize("vector_group", list(EARTHED_WINDING))
+def test_the_faults_to_earth_do_not_depend_on_the_order_of_the_transformers(vector_group):
+    neutral = {**HV_NEUTRAL, **LV_NEUTRAL}
+    expected, _ = transformers_between_grids(vector_group, neutral)
+    net = deepcopy(expected)
+    net.trafo = net.trafo.iloc[::-1]
+    for n in (expected, net):
+        calc_sc(n, fault="1ph", case="max", inverse_y=False, sequence_results=True, branch_results=True)
+    pd.testing.assert_frame_equal(net.res_bus_sc, expected.res_bus_sc, rtol=1e-12, atol=1e-12)
+    pd.testing.assert_frame_equal(net.res_trafo_sc.sort_index(), expected.res_trafo_sc.sort_index(),
+                                  rtol=1e-9, atol=1e-9)
 
 
 @pytest.mark.parametrize("absent", [True, False])
