@@ -149,6 +149,41 @@ def _build_branch_ppc_zero(net, ppc, k_st=None):
 
 
 def _add_trafo_sc_impedance_zero(net, ppc, trafo_df=None, k_st=None):
+    """
+    The zero sequence of the two-winding transformers, from each one's T: the leakage split into a high- and a
+    low-voltage leg by si0_hv_partial (vk0_percent, vkr0_percent), the magnetising leg from the T's star point to
+    earth (mag0_percent of the leakage, mag0_rx), and each earthed winding's 3 Z_N in series with its own leg.
+
+    In the short circuit (mode "sc"):
+
+    - the correction factor of the leakage, K_T (eq. 12a), or K_S or K_SO in a power station unit (k_st), also
+      corrects the magnetising leg, and not 3 Z_N: "In case of unbalanced short-circuits the impedance correction
+      factors shall be applied also to the negative-sequence and the zero-sequence impedances." and "Impedances
+      between a star point and earth shall be introduced without correction factor." (IEC 60909-0:2016, 6.3.3);
+      "Z(0)K = KT Z(0), KT from equation (12a) or (12b) of IEC 60909-0; ZN without correction factor." (IEC TR
+      60909-4:2000, table 1, note 2));
+    - the groups of Y, YN and D windings (Dyn, YNd, Yyn, YNy, YNyn) take the T reduced by the connection of each
+      winding, the same in both trafo_model: an earthed star's leg joins its bus, a delta's leg is closed to earth
+      inside the transformer, an unearthed star's leg is open (_earthed_star_admittance; a YNyn, the pi of the T).
+      The zigzag groups keep pandapower's reductions of the T.
+
+    Interpretations of the standard:
+
+    - the factor on the magnetising leg. The standard corrects the transformer's Z(0), a value measured at its
+      terminals: "the impedance, expressed in ohms per phase at rated frequency, between the line terminals of a
+      three-phase star-connected or zigzag-connected winding, connected together, and its neutral terminal" (IEC
+      60076-1, 3.7.3), which includes the magnetising path. The factor on the three legs of the T corrects that
+      Z(0) as a whole, whatever the connection; "a star point" is read as the winding's neutral terminal, whose
+      impedance is Z_N (as note 2 names it), not as the star point inside the T;
+    - the magnetising leg with a delta or an unearthed star winding. Table 1 of IEC TR 60909-4 gives the
+      transformer's Z(0) as one impedance, and "The zero-sequence impedance may have several values because it
+      depends on how the terminals of the other winding or windings are connected and loaded." (IEC 60076-1,
+      3.7.3, note 1). vk0_percent and mag0_percent are the T's legs, so the T is reduced by that connection: from
+      a YNd's or a Dyn's star, its own leg and then the magnetising leg in parallel with the delta's leg; from a
+      YNy's or a Yyn's, its own leg and then the magnetising leg.
+
+    The unbalanced power flow (mode "pf_3ph") keeps its formulas.
+    """
     if trafo_df is None:
         trafo_df = net["trafo"]
     if k_st is None:
@@ -301,12 +336,24 @@ def _add_trafo_sc_impedance_zero(net, ppc, trafo_df=None, k_st=None):
         z0_k = (r_sc + x_sc * 1j) / parallel
         k_st_tr = trafos["k_st"].fillna(1).values
 
+        # =============================================================================
+        #       Transformer magnetising impedance for zero sequence
+        # =============================================================================
+        z_m = z_sc * mag0_ratio
+        x_m = z_m / np.sqrt(mag0_rx**2 + 1)
+        r_m = x_m * mag0_rx
+        r0_trafo_mag = r_m / parallel
+        x0_trafo_mag = x_m / parallel
+        z0_mag = r0_trafo_mag + x0_trafo_mag * 1j
+
         if mode == "sc":  # or trafo_model == "pi":
             cmax = net._ppc["bus"][lv_buses_ppc, C_MAX]
             case = net._options["case"]
             kt = _transformer_correction_factor(power_station_unit, vk_percent, vkr_percent, sn_trafo_mva, cmax, case)
-            # K_T, or K_S or K_SO (K_ST) in a power station unit (IEC 60909-0:2016, 6.3.3 and 6.7)
+            # K_T, or K_S or K_SO (K_ST) in a power station unit (IEC 60909-0:2016, 6.3.3 and 6.7), on the three
+            # legs of the T: the leakage and the magnetising leg
             z0_k *= kt * k_st_tr
+            z0_mag *= kt * k_st_tr
 
         # The neutral earthing impedance Z_N of each winding: the current in it is three times the winding's I(0),
         # so the winding's own leg of the T model has 3 Z_N in series, whole, whatever share of the leakage
@@ -338,15 +385,6 @@ def _add_trafo_sc_impedance_zero(net, ppc, trafo_df=None, k_st=None):
         y0_k = 1 / z0_kn  # adding admittance for "pi" model
         # y0_k = 1 / (z0_k * k_st_tr + 3j * z_n_ohm)  # adding admittance for "pi" model
 
-        # =============================================================================
-        #       Transformer magnetising impedance for zero sequence
-        # =============================================================================
-        z_m = z_sc * mag0_ratio
-        x_m = z_m / np.sqrt(mag0_rx**2 + 1)
-        r_m = x_m * mag0_rx
-        r0_trafo_mag = r_m / parallel
-        x0_trafo_mag = x_m / parallel
-        z0_mag = r0_trafo_mag + x0_trafo_mag * 1j
         # =============================================================================
         #         Star - Delta conversion ( T model to Pi Model)
         #      ----------- |__zc=ZAB__|-----------------
@@ -382,28 +420,28 @@ def _add_trafo_sc_impedance_zero(net, ppc, trafo_df=None, k_st=None):
         y_sym = np.zeros(len(trafos), dtype=np.complex128)
         # y0_k = 1 / z0_k #adding admittance for "pi" model
         if vector_group.lower() == "dyn":
-            if trafo_model == "pi":
+            if mode == "sc":
+                y = _earthed_star_admittance(z2, z1, z3, other_is_delta=True)
+            elif trafo_model == "pi":
                 y = y0_k  # pi model
             else:
                 y = (YAB + YBN).astype(complex)  # T model
             y_asym = y * in_service.values * 2
 
         elif vector_group.lower() == "ynd":
-            if trafo_model == "pi":
+            if mode == "sc":
+                y = _earthed_star_admittance(z1, z2, z3, other_is_delta=True)
+            elif trafo_model == "pi":
                 y = y0_k  # pi model
-                # y = 1/0.99598 * 1 / (1/(y0_k * ppc["baseMVA"]) + 1/0.99598 * (1j * 3 * 22 /( (110 ** 2) / 1))) # pi
-                # y = 1/0.99598 * 1 / (1/(y0_k * ppc["baseMVA"]) + 1/0.99598 * (1j * 3 * 22 /( (110 ** 2) / 1))) # pi
-
-                # z0_k_k = z0_k * 0.99598 + 1j * 3 * 22 /( (110 ** 2) / 1)
-                # print(z0_k_k)
-                # y = 1 / z0_k_k # pi model
             else:
                 y = (YAB_BN + YAN).astype(complex)  # T model
             y_sym = y * in_service.values * 2 * ppc["branch"][ppc_idx, TAP] ** 2
             y_asym = -y_sym
 
         elif vector_group.lower() == "yyn":
-            if trafo_model == "pi":
+            if mode == "sc":
+                y = _earthed_star_admittance(z2, z1, z3, other_is_delta=False)
+            elif trafo_model == "pi":
                 y = 1 / (z0_mag + z0_kn).astype(complex)  # pi model
             else:
                 # y = (YAB_AN + YBN).astype(complex)  # T model
@@ -427,7 +465,9 @@ def _add_trafo_sc_impedance_zero(net, ppc, trafo_df=None, k_st=None):
             y_asym = YBN * in_service.values * 2 - y_sym
 
         elif vector_group.lower() == "yny":
-            if trafo_model == "pi":
+            if mode == "sc":
+                y = _earthed_star_admittance(z1, z2, z3, other_is_delta=False)
+            elif trafo_model == "pi":
                 y = 1 / (z0_mag + z0_kn).astype(complex)  # pi model
             else:
                 y = (YAB_BN + YAN).astype(complex)  # T model
@@ -489,6 +529,25 @@ def _add_trafo_sc_impedance_zero(net, ppc, trafo_df=None, k_st=None):
         ppc["branch"][ppc_idx, BR_B_ASYM] = y_asym.astype(complex).imag
 
     del net.trafo["_ppc_idx"]
+
+
+def _earthed_star_admittance(own, other, magnetising, other_is_delta):
+    """
+    The admittance to earth of a two-winding transformer's zero-sequence T seen from the bus of its earthed star
+    winding, the T reduced by the connection of the other winding: the star's own leg (with its 3 Z_N), then from
+    the T's star point to earth the magnetising leg, in parallel with the other winding's leg where that winding is
+    a delta (closed to earth inside the transformer), alone where it is an unearthed star (its leg open). Infinite
+    where that impedance is 0: the short circuit notes the transformer (_trafo_zero_limits).
+    """
+    if other_is_delta:
+        # the parallel of two legs, 0 where either is 0
+        with np.errstate(divide="ignore", invalid="ignore"):
+            to_earth = np.where((other == 0) | (magnetising == 0), 0., 1 / (1 / other + 1 / magnetising))
+    else:
+        to_earth = magnetising
+    z = own + to_earth
+    with np.errstate(divide="ignore"):
+        return np.where(z == 0, np.inf, 1 / np.where(z == 0, 1., z)).astype(np.complex128)
 
 
 def _own_or_positive(trafos, zero_column, positive_column):

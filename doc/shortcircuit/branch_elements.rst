@@ -58,6 +58,16 @@ rated values of the transformer.
 The ratio of the transformer is considered to be the nominal ratio, the tap changer positions are not considered according to the standard.
 When the superposition method is used, the impedance correction factor is not applied to transformers.
 
+In the zero sequence, the transformer is its T model: the leakage (vk0_percent, vkr0_percent) split into a high- and a
+low-voltage leg by si0_hv_partial, the magnetising leg (mag0_percent, mag0_rx) from the star point of the T to earth,
+and the neutral impedance of each earthed winding, three times, in series with its own leg. The correction factor
+:math:`K_T` (or :math:`K_S`, :math:`K_{SO}` in a power station unit) corrects the three legs of the T and not the
+neutral impedances (IEC 60909-0:2016, 6.3.3). The T is reduced by the connection of each winding, in both
+transformer models: an earthed star connects its leg to its bus, a delta closes its leg to earth inside the
+transformer, an unearthed star leaves its leg open. Seen from the earthed star of a Dyn or a YNd, the zero-sequence
+impedance is the star's leg in series with the delta's leg and the magnetising leg in parallel; of a Yyn or a YNy, the
+star's leg in series with the magnetising leg.
+
 Three-Winding Transformer
 --------------------------
 Three Winding Transformers are modelled by three two-winding transformers:

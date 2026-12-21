@@ -302,6 +302,8 @@ def power_station_unit(oltc):
                power_station_trafo=trafo)
     x_q = 110. ** 2 / 1500. / np.sqrt(1 + 0.1 ** 2)
     z_t, z_t0 = (complex(0.5, np.sqrt(vk ** 2 - 0.5 ** 2)) / 100 * 120. ** 2 / 100. for vk in (12., 11.))
+    # the YNd's T from its star: its leg, then the delta's leg in parallel with the magnetizing leg
+    z_t0 = 0.9 * z_t0 + 1 / (1 / (0.1 * z_t0) + 1 / (0.11j * 120. ** 2 / 100.))
     z_0 = 1 / (1 / (1.2 * x_q * (0.1 + 1j)) + 1 / z_t0)
     return net, x_q * (0.1 + 1j), z_t, z_0, 0.005 + 1j * 0.16 * 10.5 ** 2 / 100.
 

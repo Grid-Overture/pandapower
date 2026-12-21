@@ -92,6 +92,15 @@ def z_trafo(vk=12.):
     return complex(0.5, np.sqrt(vk ** 2 - 0.5 ** 2)) / 100 * 120. ** 2 / 100.
 
 
+def z_trafo0(k):
+    """
+    Z(0) of the YNd transformer seen from its star: its T (si0_hv_partial 0.9, mag0_percent 100), the delta's leg in
+    parallel with the magnetizing leg, the factor k on the three legs (6.7.2).
+    """
+    z = z_trafo(11.)
+    return k * (0.9 * z + parallel(0.1 * z, 0.11j * 120. ** 2 / 100.))
+
+
 def z_gen(g, r_gf=None):
     x = g["xdss_pu"] * U_RG ** 2 / g["sn_mva"]
     return (g["rdss_ohm"] if r_gf is None else r_gf * x) + 1j * x
@@ -207,7 +216,7 @@ def test_units_by_hand(name, case, fault, inverse_y):
     calc_sc(net, case=case, fault=fault, inverse_y=inverse_y, sequence_results=True)
     c = 1.1 if case == "max" else 1.
     z = [z_unit(gens, oltc, case) for gens, oltc in UNITS[name]]
-    z_0 = parallel(z_grid(case, zero=True), *[k_unit(gens, oltc, case) * z_trafo(11.) for gens, oltc in UNITS[name]])
+    z_0 = parallel(z_grid(case, zero=True), *[z_trafo0(k_unit(gens, oltc, case)) for gens, oltc in UNITS[name]])
     assert np.isclose(net.res_bus_sc.ikss_ka.at[0], current(fault, c * 110., parallel(z_grid(case), *z), z_0),
                       rtol=1e-9, atol=0)
     if fault in ("1ph", "2ph-e"):
@@ -285,7 +294,7 @@ def test_the_neutral_impedance_is_not_corrected():
     net = one_unit([G, G20, G60])
     net.trafo["xn_ohm"] = 22.
     calc_sc(net, bus=0, fault="1ph")
-    z_0 = parallel(z_grid("max", zero=True), k_unit([G, G20, G60], False, "max") * z_trafo(11.) + 3 * 22j)
+    z_0 = parallel(z_grid("max", zero=True), z_trafo0(k_unit([G, G20, G60], False, "max")) + 3 * 22j)
     assert np.isclose(complex(net.res_bus_sc.rk0_ohm.at[0], net.res_bus_sc.xk0_ohm.at[0]), z_0, rtol=1e-9, atol=0)
 
 
