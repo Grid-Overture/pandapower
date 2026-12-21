@@ -20,6 +20,7 @@ from pandapower.results import init_results
 from pandapower.shortcircuit.currents import _calc_ikss, \
     _calc_ikss_1ph, _calc_ip, _calc_ith, _calc_branch_currents, _calc_branch_currents_complex, \
     _calc_branch_sequences, _chosen_branch_rows, _fault_groups, ZERO_DATA, ZERO_NOT_HELD
+from pandapower.shortcircuit.breaking import _breaking_sources, _calc_ib_ik, _Topology, _warn_ib_ik, TMIN_S
 from pandapower.shortcircuit.impedance import _calc_zbus, _calc_ybus, _calc_ybus_zero, _calc_rx, _inverse
 from pandapower.shortcircuit.kappa import _add_kappa_to_ppc
 from pandapower.shortcircuit.ppc_conversion import _init_ppc, _create_k_updated_ppci, _get_is_ppci_bus, \
@@ -39,7 +40,7 @@ def calc_sc(net, bus=None,
             ith=False, tk_s=1., kappa_method="C", r_fault_ohm=0., x_fault_ohm=0.,
             branch_results=False, check_connectivity=True, return_all_currents=False,
             inverse_y=True, use_pre_fault_voltage=False, sequence_results=False, branches=None,
-            limited_series_capacitors="included"):
+            limited_series_capacitors="included", ib=False, ik=False, tmin_s=None):
     """
     Calculates minimal or maximal symmetrical short-circuit currents.
     The calculation is based on the method of the equivalent voltage source
@@ -87,7 +88,31 @@ def calc_sc(net, bus=None,
 
         **ip** (bool, False) if True, calculate aperiodic short-circuit current
 
-        **ith** (bool, False) if True, calculate equivalent thermical short-circuit current Ith
+        **ith** (bool, False) if True, calculate equivalent thermical short-circuit current Ith. With ik, its factor n
+        is that of IEC 60909-0:2016, annex A, of I''k / Ik at each faulted bus (at its branches too), 1 where Ik is NaN;
+        without ik, n = 1 ("For distribution networks (far-from-generator short circuits) usually n = 1 can be used.",
+        clause 14)
+
+        **ib** (bool, False) if True, res_bus_sc.ib_ka gives the symmetrical short-circuit breaking current Ib (IEC
+        60909-0:2016, clause 9) at each faulted bus, after the minimum time delay tmin_s; case "max" only. In "3ph",
+        single-fed and multiple single-fed faults sum the contributions of their sources, mu I''kG of synchronous
+        generators and power station units, mu q I''kM of asynchronous motors, mu I''k of wind units with asynchronous
+        generator (sgen of generator_type "async"), I''k of network feeders (ext_grid, ward, xward); multiple-fed faults
+        take Formula (77). The unbalanced faults give Ib = I''k (78) to (80). See shortcircuit.breaking
+
+        **ik** (bool, False) if True, res_bus_sc.ik_ka gives the steady-state short-circuit current Ik (IEC
+        60909-0:2016, clause 11) at each faulted bus: lambda IrG of a generator or a unit feeding the fault alone, from
+        gen.xdsat_pu and gen.rotor_type (lambda_max of TR 60909-1:2002, Formula (88), in case "max"; lambda_min in
+        case "min", or Formula (85) with gen.ikp_ka), 0 of asynchronous machines, I''k of network feeders; multiple-fed
+        faults Ib without asynchronous machines (case "max", Formula (90)) or I''kmin (case "min", Formula (91)). The
+        unbalanced faults give Ik = I''k (92) to (95)
+
+        Ib and Ik are NaN where a source that counts lacks the data it needs (gen.static_exciter, gen.xdsat_pu,
+        gen.rotor_type, gen.cos_phi, motor.pole_pairs), and in case "max" in the parts of the network with a doubly fed
+        or full size converter sgen, whose currents are not held yet; one warning names them
+
+        **tmin_s** (float, None) the minimum time delay tmin of the breaking current, at least 0.02 s; needed with ib,
+        and with ik in "3ph" case "max"
 
         **topology** (str, "auto") define option for meshing (only relevant for ip and ith)
 
@@ -225,8 +250,9 @@ def calc_sc(net, bus=None,
     if branches is not None:
         _check_branches(net, branches, branch_results, return_all_currents)
     _check_series_capacitors(net, limited_series_capacitors)
+    _check_breaking_options(fault, case, ib, ik, tmin_s, use_pre_fault_voltage)
 
-    if len(net.gen) and (ip or ith):
+    if len(net.gen) and (ip or (ith and not ik)):
         logger.warning("aperiodic, thermal short-circuit currents are only implemented for "
                        "faults far from generators!")
 
@@ -268,7 +294,7 @@ def calc_sc(net, bus=None,
                     branch_results=branch_results, kappa_method=kappa_method, return_all_currents=return_all_currents,
                     inverse_y=inverse_y, use_pre_fault_voltage=use_pre_fault_voltage,
                     sequence_results=sequence_results, branches=branches,
-                    limited_series_capacitors=limited_series_capacitors)
+                    limited_series_capacitors=limited_series_capacitors, ib=ib, ik=ik, tmin_s=tmin_s)
     init_results(net, "sc")
 
     if fault in ("2ph", "3ph"):
@@ -288,6 +314,13 @@ def _calc_current(net, ppci_orig, bus):
     ppci_bus = _get_is_ppci_bus(net, bus)
     if net._options["branch_results"]:
         ppci_orig["internal"]["branch_rows"] = _chosen_branch_rows(net, ppci_orig)
+
+    # Ib and Ik of the three-phase fault: the sources, and the parts of the network without each faulted bus
+    breaking = "breaking_sources" in ppci_orig["internal"]
+    if breaking:
+        sources = ppci_orig["internal"].pop("breaking_sources")
+        topology = _Topology(ppci_orig)
+        notes = {}
 
     # update ppci
     non_ps_gen_ppci_bus, non_ps_gen_ppci, ps_gen_bus_ppci_dict = \
@@ -320,6 +353,8 @@ def _calc_current(net, ppci_orig, bus):
             _calc_rx(net, this_ppci, group)
             _calc_ikss(net, this_ppci, group)
             _add_kappa_to_ppc(net, this_ppci, group)
+            if breaking:
+                _calc_ib_ik(net, this_ppci, group, sources, topology, notes)
             if net["_options"]["ip"]:
                 _calc_ip(net, this_ppci)
             if net["_options"]["ith"]:
@@ -335,10 +370,14 @@ def _calc_current(net, ppci_orig, bus):
 
             _copy_result_to_ppci_orig(ppci_orig, this_ppci, group,
                                       calc_options=net._options)
+    if breaking:
+        _warn_ib_ik(notes)
 
 
 def _calc_sc(net, bus):
     ppc, ppci = _init_ppc(net)
+    if (net._options["ib"] or net._options["ik"]) and net._options["fault"] == "3ph":
+        ppci["internal"]["breaking_sources"] = _breaking_sources(net, ppc)
 
     _calc_current(net, ppci, bus)
 
@@ -369,6 +408,22 @@ def _solve_zero_sequence(net, ppci_0):
     except (RuntimeError, np.linalg.LinAlgError):
         return False
     return True
+
+
+def _check_breaking_options(fault, case, ib, ik, tmin_s, use_pre_fault_voltage):
+    """The options ib, ik and tmin_s."""
+    if not (ib or ik):
+        return
+    if use_pre_fault_voltage:
+        raise NotImplementedError("ib and ik are implemented with the equivalent voltage source at the short-circuit "
+                                  "location, without use_pre_fault_voltage")
+    if ib and case != "max":
+        raise ValueError('ib is the breaking current of the maximum short-circuit current, Ib = mu I\'\'kmax (IEC '
+                         '60909-0:2016, Formula (66)): case "max"')
+    if ib or (ik and fault == "3ph" and case == "max"):
+        if not isinstance(tmin_s, Number) or isinstance(tmin_s, bool) or not tmin_s >= TMIN_S[0]:
+            raise ValueError("tmin_s, the minimum time delay of the breaking current, at least %s s, is needed with ib "
+                             "and with ik in case \"max\", not %r" % (TMIN_S[0], tmin_s))
 
 
 def _check_branches(net, branches, branch_results, return_all_currents):

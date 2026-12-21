@@ -10,7 +10,7 @@ from numpy import nan
 
 from pandapower.auxiliary import pandapowerNet
 from pandapower.pp_types import Int
-from pandapower.create._utils import _check_element, _get_index_with_check, _set_entries
+from pandapower.create._utils import _check_element, _get_index_with_check, _set_entries, _set_value_if_not_nan
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +31,7 @@ def create_motor(
     in_service: bool = True,
     cos_phi_n: float = nan,
     efficiency_n_percent: float = nan,
+    pole_pairs: float = nan,
     **kwargs,
 ) -> Int:
     """
@@ -51,6 +52,8 @@ def create_motor(
         lrc_pu: locked rotor current in relation to the rated motor current
         rx: R/X ratio of the motor for short-circuit calculation.
         vn_kv: Rated voltage of the motor for short-circuit calculation
+        pole_pairs: Number of pairs of poles p, for the breaking current of the short-circuit calculation (IEC
+            60909-0:2016, Formula (69))
         in_service: True for in_service or False for out of service
         index: Force a specified ID if it is available. If None, the index one higher than the highest already existing
             index is selected.
@@ -85,5 +88,6 @@ def create_motor(
         **kwargs,
     }
     _set_entries(net, "motor", index, entries=entries)
+    _set_value_if_not_nan(net, index, pole_pairs, "pole_pairs", "motor")
 
     return index

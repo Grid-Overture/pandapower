@@ -4,6 +4,8 @@ Change Log
 [upcoming release] - 2026-..-..
 -------------------------------
 
+- [ADDED] short circuit: the symmetrical breaking current Ib (``calc_sc(ib=True, tmin_s=...)``, ``res_bus_sc.ib_ka``) and the steady-state current Ik (``ik=True``, ``ik_ka``) of IEC 60909-0:2016, clauses 9 and 11, with the equivalent voltage source: single-fed and multiple single-fed faults by their parts, multiple-fed ones by Formula (77) as printed in 2016, Ikmax = IbM0 and Ikmin = I''kmin. New data: ``gen.xdsat_pu``, ``rotor_type``, ``ikp_ka``, ``static_exciter`` and ``motor.pole_pairs``. Where a value a result needs is missing it is NaN, and one log warning names the elements. With ``ik``, Ith takes Annex A's n of I''k / Ik instead of 1
+
 - [FIXED] short circuit: a series capacitor, an ``impedance`` marked ``series_capacitor``, has in method C's network at fc the reactance of a capacitor there, -XC f/fc, instead of an inductance's -XC fc/f. kappa is formula (57) of IEC 60909-0:2016 on whatever R/X results, above 2 where it is negative (method B keeps its limit), inf beyond float64 and NaN only where X is 0; Ith takes Annex A's m on any kappa, no longer 2 above kappa 2. One log warning names the buses where the formula gives above 2 or X is 0 or below, with kappa and R/X. ``calc_sc(limited_series_capacitors="neglected")`` neglects those marked ``voltage_limiter`` (IEC 60909-0:2016, 6.12)
 
 - [FIXED] short circuit: each generator is corrected with its own K_G (IEC 60909-0 equation 17); with several generators on one bus, the K_G of the last one was applied to all of them

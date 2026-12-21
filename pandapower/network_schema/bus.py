@@ -73,6 +73,13 @@ res_bus_sc_schema = pa.DataFrameSchema(
         "skss_mw": pa.Column(float, nullable=True, description="initial short-circuit power [MW]"),
         "ip_ka": pa.Column(float, nullable=True, description="peak value of the short-circuit current [kA]"),
         "ith_ka": pa.Column(float, nullable=True, description="equivalent thermal short-circuit current [kA]"),
+        "ib_ka": pa.Column(
+            float, nullable=True, required=False,
+            description="symmetrical short-circuit breaking current [kA]; with ib"
+        ),
+        "ik_ka": pa.Column(
+            float, nullable=True, required=False, description="steady-state short-circuit current [kA]; with ik"
+        ),
         "rk_ohm": pa.Column(
             float, nullable=True, description="resistive part of equiv. (positive/negative sequence) SC impedance [Ohm]"
         ),

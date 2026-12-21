@@ -10,7 +10,7 @@ from pandapower.pypower.idx_brch_sc import IKSS_F, IKSS_T, IP_F, IP_T, ITH_F, IT
     VKSS_MAGN_F, VKSS_MAGN_T, VKSS_ANGLE_F, VKSS_ANGLE_T, IKSS_ANGLE_F, IKSS_ANGLE_T
 from pandapower.pypower.idx_bus_sc import IKSS1, IP, ITH, IKSS2, R_EQUIV_OHM, X_EQUIV_OHM, SKSS, IKSS_SEQ0, \
     PHI_IKSS_SEQ0_DEGREE, IKSS_SEQ1, PHI_IKSS_SEQ1_DEGREE, IKSS_SEQ2, PHI_IKSS_SEQ2_DEGREE, SC_NOTE, R_EQUIV, \
-    X_EQUIV, EARTH_PATH, KAPPA, RX_KAPPA, X_KAPPA
+    X_EQUIV, EARTH_PATH, KAPPA, RX_KAPPA, X_KAPPA, IB, IK
 from pandapower.pypower.idx_bus import BUS_TYPE, BASE_KV, NONE
 from pandapower.results_branch import _copy_switch_results_from_branches
 from pandapower.results import BRANCH_RESULTS_KEYS
@@ -130,6 +130,15 @@ def _get_bus_results(net, ppc, ppc_0, bus):
         net.res_bus_sc["ip_ka"] = ppc["bus"][ppc_index, IP]
     if net._options["ith"]:
         net.res_bus_sc["ith_ka"] = ppc["bus"][ppc_index, ITH]
+    three_phase = net._options["fault"] == "3ph"
+    if net._options.get("ib"):
+        # the unbalanced faults: Ib = I''k, IEC 60909-0:2016, Formulas (78) to (80)
+        net.res_bus_sc["ib_ka"] = ppc["bus"][ppc_index, IB] if three_phase else net.res_bus_sc["ikss_ka"].values
+    if net._options.get("ik"):
+        # the unbalanced faults: Ik = I''k, Formulas (92) to (95)
+        net.res_bus_sc["ik_ka"] = ppc["bus"][ppc_index, IK] if three_phase else net.res_bus_sc["ikss_ka"].values
+        if net._options["ith"] and three_phase:
+            _warn_without_n(net, ppc, ppc_index, bus)
     if net._options["kappa"] and net._options["fault"] in ("2ph", "3ph"):
         # the faults to earth give no ip nor ith
         _warn_kappa_beyond_formula(net, ppc, ppc_index, bus)
@@ -146,6 +155,17 @@ def _get_bus_results(net, ppc, ppc_0, bus):
         _get_bus_sequence_results(net, ppc, ppc_0, ppc_index)
 
     net.res_bus_sc = net.res_bus_sc.loc[bus, :]
+
+
+def _warn_without_n(net, ppc, ppc_index, bus):
+    """One warning naming the faulted buses whose Ik is 0 (fed by asynchronous machines alone): no n, Ith NaN."""
+    without = (ppc["bus"][ppc_index, IK] == 0) & np.isin(net.bus.index, bus)
+    if not without.any():
+        return
+    said = [str(b) for b in net.bus.index[without]]
+    more = len(said) - NAMED_ELEMENTS
+    logger.warning("ith not computed at bus %s%s: Ik is 0 there, and annex A of IEC 60909-0:2016 has no n for it"
+                   % (", ".join(said[:NAMED_ELEMENTS]), " and %d more" % more if more > 0 else ""))
 
 
 def _warn_kappa_beyond_formula(net, ppc, ppc_index, bus):

@@ -51,6 +51,13 @@ _motor_columns = {
         description="Rated voltage of the motor for short-circuit calculation",
         metadata={"sc": True},
     ),
+    "pole_pairs": pa.Column(
+        float,
+        pa.Check.gt(0),
+        nullable=True,
+        required=False,
+        description="number of pairs of poles of the motor (breaking current of the short-circuit calculation)",
+    ),
     "in_service": pa.Column(bool, description="specifies if the motor is in service."),
 }
 motor_schema = pa.DataFrameSchema(

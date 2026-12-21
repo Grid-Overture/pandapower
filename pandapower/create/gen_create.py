@@ -61,6 +61,10 @@ def create_gen(
     x0_ohm: float = nan,
     rn_ohm: float = nan,
     xn_ohm: float = nan,
+    xdsat_pu: float = nan,
+    rotor_type: str | float = nan,
+    ikp_ka: float = nan,
+    static_exciter: bool | float = nan,
     **kwargs,
 ) -> Int:
     """
@@ -105,6 +109,14 @@ def create_gen(
         x0_ohm: Zero-sequence reactance of an earthed generator in ohm, corrected by K_G
         rn_ohm: Resistance between the star point and earth in ohm (3 R_N in the zero sequence), 0 if not given
         xn_ohm: Reactance between the star point and earth in ohm (3 X_N in the zero sequence), 0 if not given
+        xdsat_pu: Saturated synchronous reactance, the reciprocal of the saturated no-load short-circuit ratio, for
+            the steady-state short-circuit current (lambda_max)
+        rotor_type: "turbo_series1", "turbo_series2", "salient_pole1" or "salient_pole2": the rotor and the series
+            of the lambda-curves of the steady-state short-circuit current (IEC 60909-0:2016, 11.2.1.2)
+        ikp_ka: Steady-state short-circuit current of a generator with compound excitation at a three-phase
+            terminal short circuit, IkP (IEC 60909-0:2016, 11.2.1.3)
+        static_exciter: Whether the generator has a terminal-fed static exciter (breaking and steady-state
+            short-circuit currents); not known if not given
         in_service: True for in_service or False for out of service
         max_p_mw: Maximum active power injection
         
@@ -185,6 +197,10 @@ def create_gen(
     _set_value_if_not_nan(net, index, x0_ohm, "x0_ohm", "gen")
     _set_value_if_not_nan(net, index, rn_ohm, "rn_ohm", "gen")
     _set_value_if_not_nan(net, index, xn_ohm, "xn_ohm", "gen")
+    _set_value_if_not_nan(net, index, xdsat_pu, "xdsat_pu", "gen")
+    _set_value_if_not_nan(net, index, rotor_type, "rotor_type", "gen", dtype=object)
+    _set_value_if_not_nan(net, index, ikp_ka, "ikp_ka", "gen")
+    _set_value_if_not_nan(net, index, static_exciter, "static_exciter", "gen", dtype="boolean")
 
     return index
 

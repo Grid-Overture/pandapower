@@ -117,12 +117,18 @@ either as:
 short-circuit currents. Currents "ip" and "ith" are only implemented for short-circuits far from the synchronous
 generators.
 
+With the equivalent voltage source, the bus results can also give:
+
+* ib (i.e. Symmetrical short-circuit breaking current), with "ib=True" and "tmin_s",
+* ik (i.e. Steady-state short-circuit current), with "ik=True".
+
 .. toctree::
     :maxdepth: 1
 
     ikss
     ip
     ith
+    ib_ik
 
 Kindly follow the tutorial on the basics of the Short-Circuit Analysis for more details:
 https://github.com/e2nIEE/pandapower/blob/develop/tutorials/shortcircuit/shortcircuit.ipynb
