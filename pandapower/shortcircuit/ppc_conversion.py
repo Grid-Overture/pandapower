@@ -198,8 +198,11 @@ def _trafo_zero_limits(net, groups):
                 found[k] = ["si0_hv_partial"]
             elif groups[k] == "znyn":
                 found[k] = named
+        # the star point earthed (mag0_percent 0) leaves a Dyn's, YNd's, Yyn's or YNy's earthed winding its own leg
+        # alone, whatever the other winding's: noted where that leg has no impedance, in both trafo_model
         elif no_mag[k] and (groups[k] == "ynyn" or (groups[k] == "yzn" and si0[k] == 1) or
-                            (groups[k] in ("dyn", "ynd", "yyn", "yny") and net._options["trafo_model"] != "pi")):
+                            (groups[k] in ("ynd", "yny") and si0[k] == 0) or
+                            (groups[k] in ("dyn", "yyn") and si0[k] == 1)):
             found[k] = named
     return found
 
