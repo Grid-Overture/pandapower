@@ -5,6 +5,8 @@
 
 
 import copy
+from itertools import combinations
+
 import networkx as nx
 import numpy as np
 from scipy.sparse.linalg import factorized
@@ -13,7 +15,8 @@ from pandapower.pypower.idx_brch import F_BUS, T_BUS, BR_R, BR_X, BR_STATUS
 from pandapower.pypower.idx_brch_sc import SERIES_CAPACITOR
 from pandapower.pypower.idx_bus import BUS_I, GS, BS, BASE_KV
 
-from pandapower.pypower.idx_bus_sc import KAPPA, RX_KAPPA, X_KAPPA, R_EQUIV, X_EQUIV, GS_P, BS_P, GS_C, BS_C
+from pandapower.pypower.idx_bus_sc import KAPPA, RX_KAPPA, X_KAPPA, R_EQUIV, X_EQUIV, GS_P, BS_P, GS_C, BS_C, \
+    K_SG, GS_GEN, BS_GEN, GS_IN, BS_IN, GS_P_IN, BS_P_IN
 from pandapower.build_bus import _admittance_at_fc, _is_low_voltage
 from pandapower.shortcircuit.impedance import _calc_ybus, _calc_zbus, _calc_rx
 
@@ -105,52 +108,120 @@ def _series_capacitor_rows(ppc):
 
 
 def _kappa_method_b(net, ppc, bus_idx, rx):
-    topology = net._options["topology"]
-    kappa_max = np.full(ppc["bus"].shape[0], 2.)
-    lv_buses = np.nonzero(_is_low_voltage(ppc["bus"][:, BASE_KV]))
-    if len(lv_buses) > 0:
-        kappa_max[lv_buses] = 1.8
+    """
+    kappa of method B (8.1.2 b) at bus_idx: formula (57) on Rk/Xk, "multiplied by a factor 1,15" where _factor_b asks
+    for it. "It is also not necessary for the product 1,15⋅κ to exceed 1,8 in low-voltage networks or to exceed 2,0 in
+    high-voltage networks."
 
-    if topology == "meshed":
-        kappa_korr = np.full(ppc["bus"].shape[0], 1.15)
-    else:
-        kappa_korr = np.full(ppc["bus"].shape[0], 1.)
-    if topology == "auto":
-        kappa_korr = np.full(ppc["bus"].shape[0], 1.)
-        mg = nxgraph_from_ppc(net, ppc)
-        for bidx in ppc["bus"][bus_idx, BUS_I].astype(np.int64):
-            paths = list(nx.all_simple_paths(mg, bidx, "earth"))
-            if len(paths) > 1:
-                kappa_korr[bidx] = 1.15
-                for path in paths:
-                    r = sum([mg[b1][b2][0]["r"] for b1, b2 in zip(path, path[1:])])
-                    x = sum([mg[b1][b2][0]["x"] for b1, b2 in zip(path, path[1:])])
-                    if r / x < .3:
-                        kappa_korr[bidx] = 1.
-                        break
-    return np.clip(kappa_korr[bus_idx] * _kappa(rx), 1, kappa_max[bus_idx])
+    Interpretation: the limit is of the product alone, a kappa without the factor is formula (57)'s.
+    """
+    kappa = _kappa(rx)
+    kappa_max = np.where(_is_low_voltage(ppc["bus"][bus_idx, BASE_KV]), 1.8, 2.)
+    return np.where(_factor_b(net, ppc, bus_idx), np.minimum(1.15 * kappa, kappa_max), kappa)
+
+
+def _factor_b(net, ppc, bus_idx):
+    """
+    Whether method B takes the factor 1.15 at bus_idx: everywhere with topology "meshed"; with "auto", at a fault fed
+    over more than one branch where one of them has R/X >= 0.3. "As long as R/X remains smaller than 0,3 in all
+    branches which carry a short-circuit current, it is not necessary to use the factor 1,15." (8.1.2 b)
+
+    Interpretations: the branches are those of _fault_branches, and 0.3 is taken as written, without a tolerance.
+    """
+    if net._options["topology"] != "auto":
+        return np.full(len(bus_idx), net._options["topology"] == "meshed")
+    mg = nxgraph_from_ppc(net, ppc)
+    graph = nx.Graph(mg)
+    stars = _star_points(net)
+    factor = np.zeros(len(bus_idx), dtype=bool)
+    for i, bus in enumerate(ppc["bus"][bus_idx, BUS_I].astype(np.int64).tolist()):
+        z = _fault_branches(mg, graph, bus, stars)
+        factor[i] = len(z) > 1 and any(_is_resistive(z_branch) for z_branch in z)
+    return factor
+
+
+def _is_resistive(z):
+    """Whether R/X >= 0.3: True for a resistance alone (X = 0), False for a capacitive branch (R/X < 0)."""
+    return z.real > 0 if z.imag == 0 else z.real / z.imag >= .3
+
+
+def _fault_branches(mg, graph, bus, stars):
+    """
+    The impedances (pu) of the branches which carry the current of a fault at bus, in the network mg of
+    nxgraph_from_ppc, whose simple graph is graph: the edges on some path from the fault to earth. Empty without one.
+
+    Interpretations:
+
+    - "Any branch may be a series combination of several impedances." (IEC 60909-0:2016, 8.1.2 a): a branch is what
+      lies in series between two nodes where the current divides, the fault being one, not the whole path to a source.
+      IEC TR 60909-4:2021, Table 22, note b: "the cable L6 is connected in series with the asynchronous motors and
+      forms a common branch [...] In the case of a short circuit in 7, L6 represents a branch and the factor 1,15
+      shall be used."
+    - The sources of a bus are one impedance to earth, as the motors at the end of L6 are.
+    - The star point of a trafo3w is no node of the network: where its three legs carry current, the branches through
+      it are its windings by pairs, and not each leg, whose R/X is no equipment's (its X can be 0 or negative).
+    """
+    # an edge fault - earth closes every path into a cycle: they are the biconnected component of that edge
+    closed = graph.has_edge(bus, "earth")
+    if not closed:
+        graph.add_edge(bus, "earth")
+    nodes = next(nodes for nodes in nx.biconnected_components(graph) if bus in nodes and "earth" in nodes)
+    if not closed:
+        graph.remove_edge(bus, "earth")
+
+    branches = nx.MultiGraph()
+    branches.add_edges_from(mg.subgraph(nodes).edges(data=True))
+    for node in list(branches):
+        if node not in (bus, "earth") and branches.degree(node) == 2:
+            (_, a, first), (_, b, second) = branches.edges(node, data=True)
+            branches.remove_node(node)
+            branches.add_edge(a, b, z=first["z"] + second["z"])
+
+    z = [z for a, b, z in branches.edges(data="z") if a not in stars and b not in stars]
+    for star in stars.intersection(branches):
+        legs = [leg for _, _, leg in branches.edges(star, data="z")]
+        z += [first + second for first, second in combinations(legs, 2)]
+    return z
+
+
+def _star_points(net):
+    """The buses of the ppc that are the star point of a trafo3w."""
+    aux = net._pd2ppc_lookups["aux"].get("trafo3w", [])
+    return set(net._pd2ppc_lookups["bus"][np.asarray(aux, dtype=np.int64)].tolist())
 
 
 def nxgraph_from_ppc(net, ppc):
-    bus_lookup = net._pd2ppc_lookups["bus"]
+    """
+    The network of the ppc as a multigraph, with the impedance z of each edge in pu: its branches in service, each
+    parallel one an edge, and from each bus with elements to earth, whatever they are, one to the node "earth" with
+    their sum. A generator is there with the fictitious resistance R_Gf (IEC 60909-0:2016, 8.1.1).
+    """
+    bus, branch = ppc["bus"], ppc["branch"]
     mg = nx.MultiGraph()
-    mg.add_nodes_from(ppc["bus"][:, BUS_I].astype(np.int64))
-    mg.add_edges_from((int(branch[T_BUS]), int(branch[F_BUS]),
-                       {"r": branch[BR_R], "x": branch[BR_X]}) for branch in ppc["branch"].real)
+    mg.add_nodes_from(bus[:, BUS_I].astype(np.int64).tolist())
     mg.add_node("earth")
-    vs_buses_pp = list(set(net["ext_grid"][net._is_elements["ext_grid"]].bus.values) |
-                       set(net["gen"][net._is_elements["gen"]].bus))
-    vs_buses = bus_lookup[vs_buses_pp]
-    # GS_P marks the generator buses; K_G is NaN where a generator's data do not give it
-    gen_vs_buses = vs_buses[~np.isnan(ppc["bus"][vs_buses, GS_P])]
-    non_gen_vs_buses = vs_buses[np.isnan(ppc["bus"][vs_buses, GS_P])]
-    if np.size(gen_vs_buses):
-        z = 1 / (ppc["bus"][gen_vs_buses, GS_P] + ppc["bus"][gen_vs_buses, BS_P] * 1j)
-        mg.add_edges_from(("earth", int(bus), {"r": z.real, "x": z.imag})
-                            for bus, z in zip(gen_vs_buses, z))
+    in_service = (branch[:, BR_STATUS].real > 0) & (branch[:, F_BUS] != branch[:, T_BUS])
+    ends = branch[in_service][:, [F_BUS, T_BUS]].real.astype(np.int64).tolist()
+    z_branch = branch[in_service, BR_R].real + 1j * branch[in_service, BR_X].real
+    mg.add_edges_from((f, t, {"z": z}) for (f, t), z in zip(ends, z_branch.tolist()))
 
-    if np.size(non_gen_vs_buses):
-        z = 1 / (ppc["bus"][non_gen_vs_buses, GS] + ppc["bus"][non_gen_vs_buses, BS] * 1j)
-        mg.add_edges_from(("earth", int(bus), {"r": z.real, "x": z.imag})
-                            for bus, z in zip(non_gen_vs_buses, z))
+    y = bus[:, GS] + 1j * bus[:, BS]
+    # GS_P marks the generator buses; K_G is NaN where a generator's data do not give it
+    gen = np.flatnonzero(~np.isnan(bus[:, GS_P]))
+    y[gen] += bus[gen, GS_P] + 1j * bus[gen, BS_P] - _generator_admittance(bus[gen])
+    to_earth = np.flatnonzero(y)
+    z_earth = ppc["baseMVA"] / y[to_earth]
+    mg.add_edges_from((b, "earth", {"z": z}) for b, z in zip(to_earth.tolist(), z_earth.tolist()))
     return mg
+
+
+def _generator_admittance(bus):
+    """
+    The part of GS + jBS that generators add at their buses (rows of ppc["bus"]): in a power station unit with the
+    unit's factor, or, in the ppc of a fault at the unit's own generator bus, with their own
+    (ppc_conversion._create_k_updated_ppci, which writes GS_P there from GS_P_IN).
+    """
+    unit = ~np.isnan(bus[:, K_SG])
+    inside = unit & (bus[:, GS_P] == bus[:, GS_P_IN]) & (bus[:, BS_P] == bus[:, BS_P_IN])
+    y = (bus[:, GS_GEN] + 1j * bus[:, BS_GEN]) / np.where(unit, bus[:, K_SG], 1.)
+    return np.where(inside, bus[:, GS_IN] + 1j * bus[:, BS_IN], y)

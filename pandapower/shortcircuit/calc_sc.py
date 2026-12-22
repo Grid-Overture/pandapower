@@ -134,7 +134,8 @@ def calc_sc(net, bus=None,
 
             - "radial" - it is assumed all buses are supplied over exactly one path
 
-            - "auto" - topology check for each bus is performed to see if it is supplied over multiple paths
+            - "auto" - topology check for each bus is performed to see if it is supplied over multiple paths, and with
+              kappa_method "B" if one of their branches has R/X >= 0.3, which asks for the factor 1.15
 
         With ip or ith, kappa is formula (57) of IEC 60909-0:2016, 1.02 + 0.98 e^(-3 R/X), on whatever R/X results:
         above 2 where it is negative, inf where its value is beyond float64, and NaN only where X is 0. One warning

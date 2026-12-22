@@ -69,22 +69,29 @@ For method B, :math:`\kappa` is given as:
 
     \kappa = [1.02 + 0.98 e^{-{3}{R/X}}] \cdot 1.15
 
-   
-while being limited with :math:`\kappa_{min} < \kappa < \kappa_{max}` depending on the voltage level:
+where :math:`R/X` is that of :math:`Z_k` and the product is limited to :math:`\kappa_{max}` depending on the voltage level:
 
-.. |kmin| replace:: :math:`\kappa_{min}`
 .. |kmax| replace:: :math:`\kappa_{max}`
 
-+-------------+--------+--------+
-|Voltage Level| |kmin| | |kmax| |
-+=============+========+========+
-| <= 1 kV     |        | 1.8    |
-+-------------+  1.0   +--------+
-| > 1 kV      |        | 2.0    |
-+-------------+--------+--------+
++-------------+--------+
+|Voltage Level| |kmax| |
++=============+========+
+| <= 1 kV     | 1.8    |
++-------------+--------+
+| > 1 kV      | 2.0    |
++-------------+--------+
+
+The factor 1.15 is not always applied. IEC 60909-0:2016, 8.1.2 b): "As long as R/X remains smaller than 0,3 in all
+branches which carry a short-circuit current, it is not necessary to use the factor 1,15." With ``topology="meshed"``
+it is applied at every bus. With ``topology="auto"`` it is applied at a bus fed over more than one branch, one of them at least
+with :math:`R/X \geq 0.3`. A branch is everything in series between two nodes where the current of the fault divides, the
+faulted bus being one of them; the elements to earth of a bus count as one impedance, and the three windings of a
+``trafo3w`` by pairs. Without the factor, :math:`\kappa` is the formula of radial networks, with no limit.
+
+A product at the limit of 2.0 is a direct current that does not decay: :math:`I_{th}` has there m = 2.
 
 The formula is applied to whatever :math:`R/X` the network gives. Where it is negative, a series capacitor or another
-negative reactance beyond the inductances, :math:`\kappa` exceeds 2 (in method B up to its limit), and is inf where its
+negative reactance beyond the inductances, :math:`\kappa` exceeds 2 (with method B's factor up to its limit), and is inf where its
 value is beyond float64; :math:`I_{th}` takes the factor m of IEC 60909-0:2016, Annex A, on that :math:`\kappa`. Where
 :math:`X` is 0, :math:`R/X` has no value and neither have :math:`\kappa`, :math:`i_p` and :math:`I_{th}` (NaN). One
 warning in the log names the buses where the formula gives above 2 or :math:`X` is 0 or below, with :math:`\kappa`
