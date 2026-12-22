@@ -436,14 +436,11 @@ def _get_switch_all_results(net, ppc, bus):
     The currents of each switch for each faulted bus (return_all_currents), where the network has a closed bus-bus
     switch with z_ohm; no current column otherwise.
 
-    Without the option branches, the current at the switch's end of its branch (_switch_ends), from its bus toward
-    its element: that of its line, trafo or trafo3w, or of its own branch with z_ohm; 0 at an open switch. With
-    branches, the larger (case "max") or the smaller ("min") of the two ends of its branch.
+    The current at the switch's end of its branch (_switch_ends), from its bus toward its element: that of its line,
+    trafo or trafo3w, or of its own branch with z_ohm; 0 at an open switch.
 
     A closed bus-bus switch whose buses pandapower fuses into one has no current of its own: NaN, named in a warning.
     """
-    case = net._options["case"]
-
     bus, ppc_index = _get_bus_ppc_idx_for_br_all_results(net, ppc, bus)
     branch_lookup = net._pd2ppc_lookups["branch"]
     switches = _branch_elements(net, "switch")
@@ -464,16 +461,10 @@ def _get_switch_all_results(net, ppc, bus):
         found[per_fault(rows < 0, found.shape)] = np.nan
         return found
 
-    if net._options.get("branches") is None:
-        def current(variable):
-            at_from, at_to = value(variable + "_f"), value(variable + "_t")
-            at_own_end = np.where(per_fault(from_end, at_from.shape), at_from, at_to)
-            return np.where(per_fault(~closed, at_own_end.shape), 0., at_own_end)
-    else:
-        minmax = np.maximum if case == "max" else np.minimum
-
-        def current(variable):
-            return minmax(value(variable + "_f"), value(variable + "_t"))
+    def current(variable):
+        at_from, at_to = value(variable + "_f"), value(variable + "_t")
+        at_own_end = np.where(per_fault(from_end, at_from.shape), at_from, at_to)
+        return np.where(per_fault(~closed, at_own_end.shape), 0., at_own_end)
 
     net.res_switch_sc["ikss_ka"] = current("branch_ikss")
     if net._options["ip"]:
