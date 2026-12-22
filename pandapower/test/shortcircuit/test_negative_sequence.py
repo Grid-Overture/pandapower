@@ -355,6 +355,38 @@ def test_a_zero_z2_behind_a_fault_impedance(fault):
     assert np.allclose(net.res_gen_sc.ikss2_ka, [total / 2, total / 2, 0.], rtol=1e-9, atol=1e-9)
 
 
+@pytest.mark.parametrize("inverse_y", (True, False))
+@pytest.mark.parametrize("fault", UNBALANCED)
+def test_a_zero_z2_keeps_that_of_the_generators_after_it(fault, inverse_y):
+    """At the first bus, with others of r2_ohm > 0 at later buses: in its island behind a line, and in another."""
+    net = create_empty_network(sn_mva=7.)
+    z_line, z2 = 0.3 + 0.9j, 0.03 + 0.4j
+    for r2_ohm, x2_ohm in ((0., 0.), (z2.real, z2.imag), (z2.real, z2.imag)):
+        create_gen(net, create_bus(net, 10.), p_mw=0., vn_kv=10., sn_mva=50., xdss_pu=0.16, rdss_ohm=0.01,
+                   r2_ohm=r2_ohm, x2_ohm=x2_ohm, earthed=True, r0_ohm=0.02, x0_ohm=0.1)
+    create_line_from_parameters(net, 0, 1, length_km=1., r_ohm_per_km=0.3, x_ohm_per_km=0.9, c_nf_per_km=0.,
+                                max_i_ka=1., r0_ohm_per_km=0.9, x0_ohm_per_km=2.7, c0_nf_per_km=0., endtemp_degree=20.)
+    calc_sc(net, fault=fault, case="min", inverse_y=inverse_y, sequence_results=True)
+    for bus, expected in enumerate((0., parallel(z_line, z2), z2)):
+        assert np.isclose(z2_at(net, bus), expected, rtol=1e-9, atol=1e-12), bus
+    expected = current(fault, 10., 0.01 + 0.32j, z2, 0.02 + 0.1j)
+    assert np.isclose(net.res_bus_sc.ikss_ka.at[2], expected, rtol=1e-9, atol=0)
+
+
+@pytest.mark.parametrize("inverse_y", (True, False))
+@pytest.mark.parametrize("case", ("max", "min"))
+def test_a_zero_z2_in_a_unit_keeps_that_of_the_unit_after_it(case, inverse_y):
+    """At the terminals of each of two power station units, in "2ph" (each generator with its own factor)."""
+    g, other = {**G, "r2_ohm": 0., "x2_ohm": 0.}, with_z2(G20, 0.05, 0.7)
+    net = grid()
+    buses = [add_unit(net, [data]) for data in (g, other)]
+    calc_sc(net, fault="2ph", case=case, inverse_y=inverse_y, sequence_results=True)
+    z_shorted = k_unit([g], False, case) * z_trafo()
+    z2 = parallel((z_trafo() + parallel(z_grid(case), z_shorted)) / T_R2, k_own(other, False, case) * z2_gen(other))
+    assert np.isclose(z2_at(net, buses[0]), 0., atol=1e-12)
+    assert np.isclose(z2_at(net, buses[1]), z2, rtol=1e-9, atol=0)
+
+
 @pytest.mark.parametrize("network", (meshed, lambda: one_unit([G, G20, G60])), ids=("meshed", "unit"))
 @pytest.mark.parametrize("r2_ohm, x2_ohm, said", ((-0.1, 0.5, "r2_ohm -0.1"), (np.nan, -0.3, "x2_ohm -0.3"),
                                                   (-0.1, -np.inf, "r2_ohm -0.1, x2_ohm -inf")))

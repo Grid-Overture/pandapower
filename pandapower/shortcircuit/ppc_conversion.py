@@ -525,6 +525,19 @@ def _negative_sequence_admittance(r2_ohm, x2_ohm, base_z_ohm, kg):
     return y2
 
 
+def _sum_with_shorted(at, y):
+    """
+    The buses of at, and the real and the imaginary part of the sum of the admittances y at each. _sum_by_group takes
+    differences of a cumulative sum, where a SHORTED one would wipe out those of every later bus: these are added apart.
+    """
+    shorted = np.abs(y) > SHORTED / 1e3
+    others = np.where(shorted, 0., y)
+    buses, g, b = _sum_by_group(at, others.real, others.imag)
+    if np.any(shorted):
+        np.add.at(g, np.searchsorted(buses, at[shorted]), y[shorted].real)
+    return buses, g, b
+
+
 def _add_gen_sc_z_kg_ks(net, ppc):
     """
     The generators' admittances to earth, their correction factors and their notes. K_G, K_S or K_SO, and in a fault at
@@ -610,8 +623,7 @@ def _add_gen_sc_z_kg_ks(net, ppc):
     ppc["bus"][buses, GS_GEN] = gs
     ppc["bus"][buses, BS_GEN] = bs
     # and what they are in the negative sequence (calc_sc._negative_sequence_ppci)
-    _, ppc["bus"][buses, GS_GEN2], ppc["bus"][buses, BS_GEN2] = _sum_by_group(gen_buses_ppc, y2_gen_pu.real,
-                                                                              y2_gen_pu.imag)
+    _, ppc["bus"][buses, GS_GEN2], ppc["bus"][buses, BS_GEN2] = _sum_with_shorted(gen_buses_ppc, y2_gen_pu)
 
     # Calculate G,B (r,x) on generator for peak current calculation
     r_gen_p = np.full_like(r_gen, fill_value=np.nan)
@@ -638,7 +650,7 @@ def _add_gen_sc_z_kg_ks(net, ppc):
     at = gen_buses_ppc[ps_gen_mask]
     for y, columns in ((y_gen_pu, (GS_IN, BS_IN)), (y_gen_p_pu, (GS_P_IN, BS_P_IN)), (y2_gen_pu, (GS_IN2, BS_IN2))):
         y_in = y[ps_gen_mask] / kg[ps_gen_mask]
-        buses, gs, bs = _sum_by_group(at, y_in.real, y_in.imag)
+        buses, gs, bs = _sum_with_shorted(at, y_in)
         ppc["bus"][buses, columns[0]] = gs
         ppc["bus"][buses, columns[1]] = bs
 
