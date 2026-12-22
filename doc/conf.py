@@ -12,6 +12,7 @@
 # serve to show the default.
 
 import os
+import re
 import sys
 
 # If extensions (or modules to document with autodoc) are in another directory,
@@ -114,6 +115,76 @@ napoleon_custom_sections = [
 napoleon_google_docstring = True  # Allow google style docstrings
 napoleon_numpy_docstring = True  # Allow numpy style docstrings
 napoleon_use_param = True  # -> Google style docstring to :param (type) name: style
+
+# Older docstrings write the entries of INPUT: and OPTIONAL: as "**name** (type) description", with wrapped lines
+# at the entry's indent. Napoleon reads "name (type): description" only: it drops the text after the type and makes
+# each wrapped line a parameter of its own. So before napoleon, such entries are rewritten into its shape; entries
+# in Google shape ("name (type): description", "**kwargs: description") pass untouched, and an entry that cannot
+# be read is left as written.
+_parameter_sections = {"args", "arguments", "keyword args", "keyword arguments", "other parameters",
+                       "parameters"} | {name.lower() for name, alias in napoleon_custom_sections
+                                        if alias == "Parameters"}
+_section_header = re.compile(r"^(\w[\w ]*):\s*$")
+_legacy_entry = re.compile(r"^(\s+)\*\*(\*{0,2}\w+)\*\*(.*)$")  # "****kwargs**" is **kwargs
+
+
+def _split_type(rest):
+    """Returns (type, description) of the text after "**name**", or None if it has no readable type."""
+    rest = rest.strip()
+    if not rest.startswith("("):
+        return "", rest
+    depth = 0
+    for i, char in enumerate(rest):
+        depth += {"(": 1, ")": -1}.get(char, 0)
+        if depth == 0:
+            type_ = rest[1:i].strip()
+            return (type_, rest[i + 1:].strip()) if type_ and ":" not in type_ else None
+    return None
+
+
+def _rewrite_legacy_entries(lines):
+    """Rewrites the legacy entries of one parameter section's body (the lines after its header)."""
+    body = [i for i, line in enumerate(lines) if line.strip()]
+    if not body:
+        return lines
+    entry_indent = len(lines[body[0]]) - len(lines[body[0]].lstrip())
+    out = list(lines)
+    rewriting = False
+    for i, line in enumerate(lines):
+        if not line.strip():
+            continue
+        indent = len(line) - len(line.lstrip())
+        if indent < entry_indent:
+            break
+        if indent == entry_indent and line.lstrip().startswith("**"):
+            match = _legacy_entry.match(line)
+            split = _split_type(match.group(3)) if match else None
+            rewriting = split is not None
+            if rewriting:
+                type_, description = split
+                if description == "-" or description.startswith(("- ", ":")):
+                    description = description[1:].strip()
+                head = f"{match.group(2)} ({type_}):" if type_ else f"{match.group(2)}:"
+                out[i] = f"{match.group(1)}{head} {description}".rstrip()
+        elif rewriting:
+            out[i] = "    " + line
+    return out
+
+
+def _rewrite_legacy_parameters(app, what, name, obj, options, lines):
+    """Rewrites, in place, the legacy entries of the sections napoleon reads as parameters."""
+    starts = [i for i, line in enumerate(lines) if _section_header.match(line)] + [len(lines)]
+    for start, end in zip(starts, starts[1:]):
+        if _section_header.match(lines[start]).group(1).strip().lower() not in _parameter_sections:
+            continue
+        stop = next((i for i in range(start + 1, end) if lines[i] and not lines[i][0].isspace()), end)
+        lines[start + 1:stop] = _rewrite_legacy_entries(lines[start + 1:stop])
+
+
+def setup(app):
+    # before napoleon and numpydoc, which connect with the default priority 500
+    app.connect("autodoc-process-docstring", _rewrite_legacy_parameters, priority=400)
+
 
 # -- Options for HTML output ---------------------------------------------------
 

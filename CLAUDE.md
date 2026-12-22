@@ -65,8 +65,8 @@ apply, and the plan says so in one line each; two always do:
 
 - `scripts/worktree-setup.sh` installs the dependencies into `.venv` (what the fork's CI
   installs).
-- `scripts/check.sh` runs pandapower's short-circuit tests (under a minute). Run it before
-  opening a pull request.
+- `scripts/check.sh` runs pandapower's short-circuit tests (about 14 minutes on the development
+  machine, with three agents working, 2026-12-22). Run it before opening a pull request.
 - The fork's GitHub CI runs pandapower's whole test suite on every pull request (about 20
   minutes). It is the merge gate.
 
