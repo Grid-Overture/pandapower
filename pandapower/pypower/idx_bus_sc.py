@@ -85,4 +85,14 @@ BS_IN2 = start + 49
 R_EQUIV2 = start + 50
 X_EQUIV2 = start + 51
 
-bus_cols_sc = 52
+# the part of GS, BS that is the doubly fed asynchronous sgen of the bus, and the kappa their manufacturers give,
+# of a fault they alone feed
+GS_WD = start + 52
+BS_WD = start + 53
+KAPPA_WD = start + 54
+
+# the magnitude of the phasor sum of the current sources' currents into a fault (angle PHI_IKSS2_DEGREE), that of
+# the branch currents; IKSS2 is the sum of their magnitudes where formula (34) gives it
+IKSS2_PHASOR = start + 55
+
+bus_cols_sc = 56

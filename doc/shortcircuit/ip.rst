@@ -54,6 +54,10 @@ In meshed networks, the standard defines three possibilities for the calculation
 The user can chose between Methods B and C when running a short circuit calculation. Method C yields the most accurate results according to the standard and is therefore the default option.
 Method A is only suited for estimated manual calculations with low accuracy and therefore not implemented in pandapower.
 
+The ``kappa`` of a doubly fed asynchronous ``sgen`` ("async_doubly_fed"), given by its manufacturer, is a datum of its
+impedance (IEC 60909-0:2016, formula (28)). It is the :math:`\kappa` of a fault only at the bus of such units, where they
+alone feed it; the standard gives no formula for that case.
+
 **Method C: Equivalent frequency**
 
 For method C, the same formula for :math:`\kappa` is used as for radial grids. The R/X value that is inserted is however not the

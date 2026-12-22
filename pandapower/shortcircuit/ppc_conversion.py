@@ -17,7 +17,8 @@ from pandapower.build_bus import _add_admittance_at_fc, _is_low_voltage, _keep_s
 from pandapower.pypower.idx_bus import GS, BS, BASE_KV, BUS_TYPE, NONE
 from pandapower.pypower.idx_brch import BR_X, BR_R, T_BUS, F_BUS, BR_STATUS
 from pandapower.pypower.idx_bus_sc import C_MAX, K_G, K_SG, V_G, \
-    PS_TRAFO_IX, GS_P, BS_P, KAPPA, GS_GEN, BS_GEN, GS_IN, BS_IN, GS_P_IN, BS_P_IN, GS_GEN2, BS_GEN2, GS_IN2, BS_IN2
+    PS_TRAFO_IX, GS_P, BS_P, GS_GEN, BS_GEN, GS_IN, BS_IN, GS_P_IN, BS_P_IN, GS_GEN2, BS_GEN2, GS_IN2, BS_IN2, \
+    GS_WD, BS_WD, KAPPA_WD
 from pandapower.pypower.idx_brch_sc import K_T, K_ST
 
 import logging
@@ -434,8 +435,12 @@ def _add_sgen_sc_z(net, ppc, sgen_missing):
         ppc['bus'][bus_idx, BS] += sgen_bs
         _add_admittance_at_fc(ppc, sgen_buses_ppc, y_wd_pu)
 
-        # add kappa for peak current
-        ppc['bus'][sgen_buses_ppc, KAPPA] = kappa
+        # kappa of a fault these units alone feed (kappa._fed_by_doubly_fed_units_alone): their peak currents add up
+        # (IEC 60909-0:2016, formula (59)), each kappa weighted by its unit's current
+        bus_idx, kappa_y, y_abs = _sum_by_group(sgen_buses_ppc, kappa * np.abs(y_wd_pu), np.abs(y_wd_pu))
+        ppc['bus'][bus_idx, KAPPA_WD] = kappa_y / y_abs
+        ppc['bus'][bus_idx, GS_WD] = sgen_gs
+        ppc['bus'][bus_idx, BS_WD] = sgen_bs
 
     sgen_g = net.sgen.loc[complete & net.sgen.in_service & (net.sgen.generator_type=="async")]
     if len(sgen_g) > 0:

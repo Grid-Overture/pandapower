@@ -19,4 +19,10 @@ The inductive short circuit current is calculated from the parameters given in t
 .. math::
     \underline{I}_k = \cdot \frac{k \cdot s\_n\_kva}{\sqrt{3} \cdot vn\_kv} \cdot \exp(1j \cdot -\phi_i)
 
-where :math:`s\_n\_kva` is the rated power of the generator and :math:`k` is the ratio of nominal to short circuit current. :math:`vn\_kv` is the rated voltage of the bus the generator is connected to. :math:`\phi_i` is the current angle of the current injection (default value is the impedance angle at the connection bus plus the pre-fault voltage angle, if applicable)
+where :math:`s\_n\_kva` is the rated power of the generator and :math:`k` is the ratio of nominal to short circuit current. :math:`vn\_kv` is the rated voltage of the bus the generator is connected to. :math:`\phi_i` is the current angle of the current injection (default value is the impedance angle at the connection bus plus the pre-fault voltage angle, if applicable).
+
+In a three-phase fault of the maximum case, the current sources add to :math:`I''_k` the sum of the magnitudes
+:math:`\frac{1}{Z_{ii}} \sum_j Z_{ij} \cdot I_{skPFj}` (IEC 60909-0:2016, formula (34)), unless the column
+``current_angle_degree`` of the sgen table gives their angles: they are then added as phasors, as in the other faults
+and with ``use_pre_fault_voltage=True``. The branch currents are always those of the phasors, with the default
+angles above where none are given.

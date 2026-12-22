@@ -229,15 +229,24 @@ def test_warning_names_the_buses_asked(caplog):
     assert kappa_warnings(caplog) == []
 
 
-def test_given_kappa_is_not_warned(caplog):
-    # a doubly fed sgen gives the kappa of its bus
+@pytest.mark.parametrize("alone", [True, False])
+def test_given_kappa_is_not_warned(alone, caplog):
+    # a doubly fed sgen gives the kappa of its bus where it alone feeds the fault (the grid of no current energizes the
+    # network); its R/X < 0 makes formula (57) exceed 2, in this network at every bus
     net = radial(60.)
-    create_sgen(net, 2, p_mw=0., sn_mva=2.5, generator_type="async_doubly_fed", current_source=False, rx=0.1,
+    create_sgen(net, 2, p_mw=0., sn_mva=2.5, generator_type="async_doubly_fed", current_source=False, rx=-0.1,
                 max_ik_ka=0.05, kappa=1.7)
+    if alone:
+        net.ext_grid["s_sc_max_mva"] = 1e-12
     with caplog.at_level(logging.WARNING):
         res = solve(net)
-    assert np.isclose(kappa_of(res)[2], 1.7, rtol=1e-12, atol=0)
-    assert kappa_warnings(caplog) == []
+    messages = kappa_warnings(caplog)
+    assert len(messages) == 1
+    if alone:
+        assert np.isclose(kappa_of(res)[2], 1.7, rtol=1e-12, atol=0)
+        assert sorted(warned(messages[0])) == [0, 1]
+    else:
+        assert kappa_of(res)[2] > 2 and 2 in warned(messages[0])
 
 
 # networks with several capacitors (110 kV): buses, sources {bus: X ohm}, lines (from, to, X ohm), capacitors
