@@ -65,6 +65,8 @@ def create_gen(
     rotor_type: str | float = nan,
     ikp_ka: float = nan,
     static_exciter: bool | float = nan,
+    r2_ohm: float = nan,
+    x2_ohm: float = nan,
     **kwargs,
 ) -> Int:
     """
@@ -117,6 +119,10 @@ def create_gen(
             terminal short circuit, IkP (IEC 60909-0:2016, 11.2.1.3)
         static_exciter: Whether the generator has a terminal-fed static exciter (breaking and steady-state
             short-circuit currents); not known if not given
+        r2_ohm: Negative-sequence resistance in ohm, for the unbalanced faults of the shortcircuit calculation,
+            corrected by K_G (K_S or K_SO in a power station unit); rdss_ohm if not given
+        x2_ohm: Negative-sequence reactance in ohm, for the unbalanced faults of the shortcircuit calculation,
+            corrected by K_G (K_S or K_SO in a power station unit); that of xdss_pu if not given
         in_service: True for in_service or False for out of service
         max_p_mw: Maximum active power injection
         
@@ -201,6 +207,8 @@ def create_gen(
     _set_value_if_not_nan(net, index, rotor_type, "rotor_type", "gen", dtype=object)
     _set_value_if_not_nan(net, index, ikp_ka, "ikp_ka", "gen")
     _set_value_if_not_nan(net, index, static_exciter, "static_exciter", "gen", dtype="boolean")
+    _set_value_if_not_nan(net, index, r2_ohm, "r2_ohm", "gen")
+    _set_value_if_not_nan(net, index, x2_ohm, "x2_ohm", "gen")
 
     return index
 

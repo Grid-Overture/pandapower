@@ -76,4 +76,13 @@ N = start + 43
 GS_L = start + 44
 BS_L = start + 45
 
-bus_cols_sc = 46
+# the negative sequence: what GS_GEN, BS_GEN and GS_IN, BS_IN hold, of the generators' Z(2), and Z(2) at a faulted bus
+# (per unit, the fault impedance in, as R_EQUIV and X_EQUIV)
+GS_GEN2 = start + 46
+BS_GEN2 = start + 47
+GS_IN2 = start + 48
+BS_IN2 = start + 49
+R_EQUIV2 = start + 50
+X_EQUIV2 = start + 51
+
+bus_cols_sc = 52

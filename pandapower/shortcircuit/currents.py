@@ -18,7 +18,7 @@ from pandapower.pypower.idx_brch_sc import IKSS_F, IKSS_T, IP_F, IP_T, ITH_F, IT
 from pandapower.pypower.idx_bus_sc import C_MIN, C_MAX, KAPPA, R_EQUIV, IKSS1, IP, ITH, \
     X_EQUIV, IKSS2, IKCV, M, R_EQUIV_OHM, X_EQUIV_OHM, V_G, K_SG, SKSS, \
     PHI_IKSS1_DEGREE, PHI_IKSS2_DEGREE, PHI_IKCV_DEGREE, IKSS_SEQ0, PHI_IKSS_SEQ0_DEGREE, \
-    IKSS_SEQ1, PHI_IKSS_SEQ1_DEGREE, IKSS_SEQ2, PHI_IKSS_SEQ2_DEGREE, SC_NOTE, IK, N
+    IKSS_SEQ1, PHI_IKSS_SEQ1_DEGREE, IKSS_SEQ2, PHI_IKSS_SEQ2_DEGREE, SC_NOTE, IK, N, R_EQUIV2, X_EQUIV2
 from pandapower.shortcircuit.breaking import _n_factor
 from pandapower.shortcircuit.impedance import _calc_zbus_diag
 from pandapower.shortcircuit.ppc_conversion import _current_sources
@@ -39,6 +39,7 @@ IMPEDANCES_CANCEL = 4  # the sequence impedances in series add up to zero
 ZERO_DATA = 5  # a fault to earth where zero-sequence data are missing or zero (the elements in ppc["zero_missing"])
 ZERO_NOT_HELD = 6  # a fault to earth where an element's zero sequence is not held yet (ppc["zero_not_held"])
 SGEN_DATA = 7  # a fault in the island of an sgen whose data are missing or zero (internal "sgen_missing_at")
+NEGATIVE_UNSOLVED = 8  # the negative-sequence network could not be factorized or inverted
 # with branch_results and return_all_currents, the faults are solved in groups whose per-fault arrays hold
 # about this many entries (n_bus + n_branch per fault), so that a sweep's memory does not grow with it
 BRANCH_RESULTS_ENTRIES = 1e7
@@ -55,19 +56,16 @@ def _phase_currents(i0, i1, i2):
     return i0 + i1 + i2, i0 + A ** 2 * i1 + A * i2, i0 + A * i1 + A ** 2 * i2
 
 
-def _sequence_currents(fault, c, z1, z0=None):
+def _sequence_currents(fault, c, z1, z2, z0=None):
     """
     The symmetrical components (I0, I1, I2) of the current into the fault, per unit, with the
     equivalent voltage source c at 0 degrees on phase a, and an SC_NOTE per bus (0 where none).
-    IEC 60909-0:2016, 7.1.1: "If Z(2) is not known for the calculation of the initial symmetrical
-    short-circuit current, it is allowed to take Z(2) = Z(1)." (no element gives its Z(2));
-    "2ph" is the fault between phases b and c (7.3, eq. 45),
+    "2ph" is the fault between phases b and c (IEC 60909-0:2016, 7.3, eq. 45),
     "2ph-e" that of phases b and c to earth (7.4, eq. 48 to 50), "1ph" that of phase a to earth
     (7.5, eq. 54). A Z(0) above UNEARTHED_PU, or not finite, is no path to earth: "1ph" draws
     (next to) no current there, noted, and "2ph-e" is solved as "2ph". Where the impedances in
-    series cancel, nothing is computed.
+    series cancel, or Z(2) is NaN (its network could not be solved), nothing is computed.
     """
-    z2 = z1
     zero = np.zeros_like(z1)
     note = np.zeros(z1.shape)
     with np.errstate(divide="ignore", invalid="ignore"):
@@ -90,6 +88,9 @@ def _sequence_currents(fault, c, z1, z0=None):
                 raise ValueError("No unbalanced fault %s" % fault)
     cancel = ~(np.isfinite(i0) & np.isfinite(i1) & np.isfinite(i2)) & (note == 0)
     note[cancel] = IMPEDANCES_CANCEL
+    unsolved = np.isnan(z2)
+    note[unsolved] = NEGATIVE_UNSOLVED
+    cancel |= unsolved
     i0, i1, i2 = (np.where(cancel, np.nan, i) for i in (i0, i1, i2))
     return i0, i1, i2, note
 
@@ -163,7 +164,9 @@ def _calc_ikss(net, ppci, bus_idx):
         ppci["bus"][bus_idx, PHI_IKSS1_DEGREE] = np.angle(ikss1, deg=True)
         ppci["internal"]["V_ikss"] = V_ikss
     elif fault == "2ph":
-        ppci["bus"][bus_idx, IKSS1] = np.abs(c / z_equiv / ppci["bus"][bus_idx, BASE_KV] / 2 * ppci["baseMVA"])
+        z2 = ppci["bus"][bus_idx, R_EQUIV2] + ppci["bus"][bus_idx, X_EQUIV2] * 1j
+        with np.errstate(invalid="ignore"):  # Z(2) NaN, noted by _sequence_currents
+            ppci["bus"][bus_idx, IKSS1] = np.abs(c / (z_equiv + z2) / ppci["bus"][bus_idx, BASE_KV] * ppci["baseMVA"])
 
     _current_source_current(net, ppci, bus_idx)
 
@@ -187,7 +190,7 @@ def _calc_ikss(net, ppci, bus_idx):
         zero = np.zeros_like(i1)
         _write_sequence_currents(ppci, bus_idx, zero, i1, zero, np.zeros(n_sc_bus), 1.)
     else:
-        i0, i1, i2, note = _sequence_currents(fault, c, z_equiv)
+        i0, i1, i2, note = _sequence_currents(fault, c, z_equiv, z2)
         k_sg = ppci["bus"][bus_idx, K_SG]
         scale = np.where(np.isnan(k_sg), 1., ppci["bus"][bus_idx, V_G] / ppci["bus"][bus_idx, BASE_KV])
         _write_sequence_currents(ppci, bus_idx, i0, i1, i2, note, baseI[bus_idx] / scale)
@@ -196,7 +199,7 @@ def _calc_ikss(net, ppci, bus_idx):
 def _calc_ikss_1ph(net, ppci, ppci_0, bus_idx):
     """
     Ikss of the faults to earth, "1ph" and "2ph-e", from the positive- and the zero-sequence
-    networks, with their symmetrical components (_sequence_currents).
+    networks and Z(2) (R_EQUIV2, X_EQUIV2), with their symmetrical components (_sequence_currents).
     """
     case = net._options["case"]
     fault = net._options["fault"]
@@ -204,8 +207,10 @@ def _calc_ikss_1ph(net, ppci, ppci_0, bus_idx):
     ppci["internal"]["baseI"] = ppci["bus"][:, BASE_KV] * np.sqrt(3) / ppci["baseMVA"]
     ppci_0["internal"]["baseI"] = ppci_0["bus"][:, BASE_KV] * np.sqrt(3) / ppci_0["baseMVA"]
 
-    z_equiv = abs((ppci["bus"][bus_idx, R_EQUIV] + ppci["bus"][bus_idx, X_EQUIV] * 1j) * 2 +
-                  (ppci_0["bus"][bus_idx, R_EQUIV] + ppci_0["bus"][bus_idx, X_EQUIV] * 1j))
+    z1 = ppci["bus"][bus_idx, R_EQUIV] + ppci["bus"][bus_idx, X_EQUIV] * 1j
+    z2 = ppci["bus"][bus_idx, R_EQUIV2] + ppci["bus"][bus_idx, X_EQUIV2] * 1j
+    z0 = ppci_0["bus"][bus_idx, R_EQUIV] + ppci_0["bus"][bus_idx, X_EQUIV] * 1j
+    z_equiv = abs(z1 + z2 + z0)
 
     # Only for test, should correspondant to PF result
     baseZ = ppci["bus"][bus_idx, BASE_KV] ** 2 / ppci["baseMVA"]
@@ -223,10 +228,8 @@ def _calc_ikss_1ph(net, ppci, ppci_0, bus_idx):
     ppci["bus"][bus_idx, PHI_IKSS1_DEGREE] = 0
     ppci_0["bus"][bus_idx, PHI_IKSS1_DEGREE] = 0
 
-    z1 = ppci["bus"][bus_idx, R_EQUIV] + ppci["bus"][bus_idx, X_EQUIV] * 1j
-    z0 = ppci_0["bus"][bus_idx, R_EQUIV] + ppci_0["bus"][bus_idx, X_EQUIV] * 1j
     if ppci_0["internal"].get("zero_solved", True):
-        i0, i1, i2, note = _sequence_currents(fault, c, z1, z0)
+        i0, i1, i2, note = _sequence_currents(fault, c, z1, z2, z0)
     else:
         i0 = i1 = i2 = np.full(z1.shape, np.nan, dtype=np.complex128)
         note = np.full(z1.shape, ZERO_UNSOLVED)
@@ -379,7 +382,35 @@ def _voltages_of_currents(net, ppci, current):
     return V
 
 
-def _calc_branch_currents(net, ppci, bus_idx):
+def _unbalanced_branch_currents(net, ppci, ppci_2, bus_idx, v1):
+    """
+    The conjugate currents into the branches at their from and to ends (rows) in each "2ph" or "1ph" fault (columns),
+    per unit, where the negative-sequence network ppci_2 is another than the positive one. v1 are the voltages of the
+    whole fault current in the positive-sequence network, which alone gives them where Z(2) = Z(1), and v2 those in the
+    negative one:
+
+    - "2ph", I(1) = -I(2): the largest of the currents of phases b, c and a, of a^2 v1 - a v2, a v1 - a^2 v2 and v1 - v2
+      over the sqrt(3) of the fault current, b and c turned to the fault's;
+    - "1ph", I(1) = I(2) = I(0): phase a, a third of the fault current by each sequence. The zero sequence's goes by v1,
+      as pandapower takes it; sequence_results gives it by the zero-sequence network.
+    """
+    v2 = _z_columns(net, ppci_2, bus_idx) * (ppci["bus"][bus_idx, IKSS1] * ppci["internal"]["baseI"][bus_idx])
+    if net._options["fault"] == "1ph":
+        phases = [(2 * v1 + v2) / 3]
+    else:
+        turn = 1j * np.sqrt(3)
+        phases = [(A ** 2 * v1 - A * v2) / -turn, (A * v1 - A ** 2 * v2) / turn, (v1 - v2) / np.sqrt(3)]
+    found = []
+    for admittance in (ppci["internal"]["Yf"], ppci["internal"]["Yt"]):
+        largest = None
+        for v in phases:
+            current = np.conj(admittance.dot(v))
+            largest = current if largest is None else np.where(np.abs(current) > np.abs(largest), current, largest)
+        found.append(largest)
+    return found
+
+
+def _calc_branch_currents(net, ppci, ppci_2, bus_idx):
     n_sc_bus = np.shape(bus_idx)[0]
 
     case = net._options["case"]
@@ -405,8 +436,11 @@ def _calc_branch_currents(net, ppci, bus_idx):
             ikss[b] = ppci["bus"][b, IKSS1] * baseI[b]
             V_ikss[:, ix] = ybus_fact(ikss)
 
-    ikss1_all_f = np.conj(Yf.dot(V_ikss))
-    ikss1_all_t = np.conj(Yt.dot(V_ikss))
+    if ppci_2 is ppci:
+        ikss1_all_f = np.conj(Yf.dot(V_ikss))
+        ikss1_all_t = np.conj(Yt.dot(V_ikss))
+    else:
+        ikss1_all_f, ikss1_all_t = _unbalanced_branch_currents(net, ppci, ppci_2, bus_idx, V_ikss)
     ikss1_all_f[abs(ikss1_all_f) < 1e-10] = 0.
     ikss1_all_t[abs(ikss1_all_t) < 1e-10] = 0.
 
@@ -909,7 +943,12 @@ def _branch_names(net, ppci, rows):
 
 
 def _z_columns(net, ppci, bus_idx):
-    """The columns of Zbus at the ppci buses given, from its inverse or Ybus's factorization."""
+    """
+    The columns of Zbus at the ppci buses given, from its inverse or Ybus's factorization; NaN for a negative-sequence
+    network that could not be solved.
+    """
+    if not ppci["internal"].get("solved", True):
+        return np.full((ppci["bus"].shape[0], len(bus_idx)), np.nan, dtype=np.complex128)
     if net._options["inverse_y"]:
         return ppci["internal"]["Zbus"][:, bus_idx]
     solve = ppci["internal"]["ybus_fact"]
@@ -947,7 +986,7 @@ def _zero_rows(ppci, ppci_0, rows):
     return np.where(kept[external], np.cumsum(kept)[external] - 1, -1)
 
 
-def _calc_branch_sequences(net, ppci, ppci_0, bus_idx, store):
+def _calc_branch_sequences(net, ppci, ppci_0, ppci_2, bus_idx, store):
     """
     The sequence results at the branch ends of the faults at the ppci buses bus_idx: for each branch row kept
     (branch_rows, else every row) and each fault, the current into the branch at its from and its to end (kA)
@@ -955,7 +994,8 @@ def _calc_branch_sequences(net, ppci, ppci_0, bus_idx, store):
 
     The currents into the faults are those of the equivalent voltage source (IKSS_SEQ0 to IKSS_SEQ2, as at the
     faulted bus). The change of each sequence network, dV = -Z I, gives each branch's current, Yf dV and Yt dV,
-    and each bus's voltage: c + dV(1) in the positive sequence, with the c of the faulted bus at every bus (the
+    (the negative sequence has the branches of the positive one, ppci_2 is ppci where Z(2) = Z(1)) and each bus's
+    voltage: c + dV(1) in the positive sequence, with the c of the faulted bus at every bus (the
     pre-fault voltage of the equivalent voltage source), dV(2) and dV(0). In "3ph", dV(1) also holds the voltages
     of the current sources (V_ikcv), those _calc_branch_currents_complex adds to pandapower's own columns; with
     use_pre_fault_voltage it does not. Where a fault to earth is solved as "2ph" (no zero-sequence path to
@@ -987,7 +1027,8 @@ def _calc_branch_sequences(net, ppci, ppci_0, bus_idx, store):
 
     with np.errstate(divide="ignore", invalid="ignore"):
         z1 = _z_columns(net, ppci, bus_idx)
-        dv1, dv2 = -z1 * i1, -z1 * i2
+        z2 = z1 if ppci_2 is ppci else _z_columns(net, ppci_2, bus_idx)
+        dv1, dv2 = -z1 * i1, -z2 * i2
         if "V_ikcv" in ppci["internal"]:
             dv1 += ppci["internal"].pop("V_ikcv")
         if ppci_0 is None:

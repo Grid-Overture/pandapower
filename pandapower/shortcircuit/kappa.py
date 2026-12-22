@@ -217,13 +217,15 @@ def nxgraph_from_ppc(net, ppc):
     return mg
 
 
-def _generator_admittance(bus):
+def _generator_admittance(bus, columns=(GS_GEN, BS_GEN, GS_IN, BS_IN)):
     """
     The part of GS + jBS that generators add at their buses (rows of ppc["bus"]): in a power station unit with the
     unit's factor, or, in the ppc of a fault at the unit's own generator bus, with their own
-    (ppc_conversion._create_k_updated_ppci, which writes GS_P there from GS_P_IN).
+    (ppc_conversion._create_k_updated_ppci, which writes GS_P there from GS_P_IN). With the columns GS_GEN2, BS_GEN2,
+    GS_IN2 and BS_IN2, what they add in the negative sequence.
     """
+    gs, bs, gs_in, bs_in = columns
     unit = ~np.isnan(bus[:, K_SG])
     inside = unit & (bus[:, GS_P] == bus[:, GS_P_IN]) & (bus[:, BS_P] == bus[:, BS_P_IN])
-    y = (bus[:, GS_GEN] + 1j * bus[:, BS_GEN]) / np.where(unit, bus[:, K_SG], 1.)
-    return np.where(inside, bus[:, GS_IN] + 1j * bus[:, BS_IN], y)
+    y = (bus[:, gs] + 1j * bus[:, bs]) / np.where(unit, bus[:, K_SG], 1.)
+    return np.where(inside, bus[:, gs_in] + 1j * bus[:, bs_in], y)

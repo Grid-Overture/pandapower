@@ -28,6 +28,8 @@ xdsat_pu***;float;:math:`>` 0;saturated synchronous reactance, the reciprocal of
 rotor_type***;string;turbo_series1, turbo_series2, salient_pole1 or salient_pole2;rotor and series of the lambda-curves of IEC 60909-0:2016, 11.2.1.2 (steady-state short-circuit current, and the maximum excitation of a static exciter in the breaking current)
 ikp_ka***;float;:math:`>` 0;steady-state current at a three-phase terminal short circuit of a generator with compound excitation [kA]
 static_exciter***;boolean;True / False;whether the generator has a terminal-fed static exciter (breaking and steady-state short-circuit currents), not known where not given
+r2_ohm***;float;:math:`\geq` 0;negative sequence resistance in ohm (unbalanced faults of the short circuit), corrected by K_G, or by K_S or K_SO in a power station unit; rdss_ohm where not given
+x2_ohm***;float;:math:`>` 0;negative sequence reactance in ohm (unbalanced faults of the short circuit), corrected by K_G, or by K_S or K_SO in a power station unit; xdss_pu * vn_kv² / sn_mva where not given
 id_q_capability_characteristic;integer;:math:`\geq` 0;references the index of the characteristic from the q_capability_characteristic
 curve_style;string;either "straightLineYValues" or "constantYValue";the style of the generator reactive power capability curve
 reactive_capability_curve;boolean;True / False;True if generator has dependency on q characteristic

@@ -1305,6 +1305,6 @@ def test_the_earth_path_is_empty_where_no_zero_sequence_is_solved(monkeypatch):
     net, *_ = cable_network()
     calc_sc(net, fault="1ph")
     assert "earth_path" not in net.res_bus_sc
-    monkeypatch.setattr(importlib.import_module("pandapower.shortcircuit.calc_sc"), "_solve_zero_sequence",
-                        lambda net, ppci_0: False)
+    monkeypatch.setattr(importlib.import_module("pandapower.shortcircuit.calc_sc"), "_solve_sequence",
+                        lambda net, ppci: False)
     assert set(earth_paths(net).values()) == {""}
