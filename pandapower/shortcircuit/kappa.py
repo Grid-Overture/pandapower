@@ -16,7 +16,7 @@ from pandapower.pypower.idx_brch_sc import SERIES_CAPACITOR
 from pandapower.pypower.idx_bus import BUS_I, GS, BS, BASE_KV
 
 from pandapower.pypower.idx_bus_sc import KAPPA, RX_KAPPA, X_KAPPA, R_EQUIV, X_EQUIV, GS_P, BS_P, GS_C, BS_C, \
-    K_SG, GS_GEN, BS_GEN, GS_IN, BS_IN, GS_P_IN, BS_P_IN, GS_L, BS_L
+    K_SG, GS_GEN, BS_GEN, GS_IN, BS_IN, GS_P_IN, BS_P_IN, GS_L, BS_L, GS_WD, BS_WD, KAPPA_WD
 from pandapower.build_bus import _admittance_at_fc, _is_low_voltage
 from pandapower.shortcircuit.impedance import _calc_ybus, _calc_zbus, _calc_rx
 
@@ -24,7 +24,8 @@ from pandapower.shortcircuit.impedance import _calc_ybus, _calc_zbus, _calc_rx
 def _add_kappa_to_ppc(net, ppc, bus_idx):
     """
     kappa (IEC 60909-0:2016, 8.1) of the faults at bus_idx, by formula (57) on whatever R/X results (_kappa), and in
-    RX_KAPPA and X_KAPPA the R/X and the X it comes from. A kappa given before (an sgen's, ppc_conversion) is kept.
+    RX_KAPPA and X_KAPPA the R/X and the X it comes from. Where doubly fed asynchronous sgens alone feed the fault
+    (_fed_by_doubly_fed_units_alone) it is their manufacturers' instead, with no R/X (NaN).
     """
     if not net._options["kappa"]:
         return
@@ -42,11 +43,28 @@ def _add_kappa_to_ppc(net, ppc, bus_idx):
         kappa = _kappa_method_b(net, ppc, bus_idx, rx)
     else:
         raise ValueError("Unknown kappa method %s - specify B or C"%kappa_method)
-    # if kappa is already defined in a previous step (e.g. for sgen DFIG kappa is provided by the manufacturer)
-    computed = np.isnan(ppc["bus"][bus_idx, KAPPA])
-    ppc["bus"][bus_idx[computed], KAPPA] = kappa[computed]
-    ppc["bus"][bus_idx[computed], RX_KAPPA] = rx[computed]
-    ppc["bus"][bus_idx[computed], X_KAPPA] = x[computed]
+    given = _fed_by_doubly_fed_units_alone(ppc, bus_idx)
+    ppc["bus"][bus_idx, KAPPA] = np.where(given, ppc["bus"][bus_idx, KAPPA_WD], kappa)
+    ppc["bus"][bus_idx, RX_KAPPA] = np.where(given, np.nan, rx)
+    ppc["bus"][bus_idx, X_KAPPA] = np.where(given, np.nan, x)
+
+
+def _fed_by_doubly_fed_units_alone(ppc, bus_idx):
+    """
+    Whether nothing but the doubly fed asynchronous sgens of the bus is in Zk (R_EQUIV, X_EQUIV) of the faults at
+    bus_idx, to 1e-9: Zk is their own Z_WD.
+
+    kappa_WD is a datum of formula (28), the Z_WD of the unit: "is the factor for the calculation of the peak
+    short-circuit current, given by the manufacturer and referred to the high-voltage side" (IEC 60909-0:2016, 6.8.3).
+    In a multiple-fed fault "The factor κ shall be calculated by Formula (57) with one of the following methods a), b),
+    or c) for determination of the ratio R/X." (8.1.2), also at the unit's own bus, as IEC TR 60909-4:2021, 8.5 does.
+
+    Interpretation: 8.1.1 gives no formula for the fault fed by one such unit (Figure 8e). There the peak current is
+    the one of the manufacturer's kappa_WD.
+    """
+    y = np.nan_to_num(ppc["bus"][bus_idx, GS_WD]) + 1j * np.nan_to_num(ppc["bus"][bus_idx, BS_WD])
+    z = ppc["bus"][bus_idx, R_EQUIV] + 1j * ppc["bus"][bus_idx, X_EQUIV]
+    return np.abs(z * y / ppc["baseMVA"] - 1) < 1e-9
 
 
 def _kappa(rx):

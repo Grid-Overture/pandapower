@@ -16,7 +16,7 @@ from pandapower.pypower.idx_brch import TAP, F_BUS, T_BUS
 from pandapower.pypower.idx_brch_sc import IKSS_F, IKSS_T, IP_F, IP_T, ITH_F, ITH_T, \
     PKSS_F, QKSS_F, PKSS_T, QKSS_T, VKSS_MAGN_F, VKSS_MAGN_T, VKSS_ANGLE_F, VKSS_ANGLE_T, IKSS_ANGLE_F, IKSS_ANGLE_T
 from pandapower.pypower.idx_bus_sc import C_MIN, C_MAX, KAPPA, R_EQUIV, IKSS1, IP, ITH, \
-    X_EQUIV, IKSS2, IKCV, M, R_EQUIV_OHM, X_EQUIV_OHM, V_G, K_SG, SKSS, \
+    X_EQUIV, IKSS2, IKSS2_PHASOR, IKCV, M, R_EQUIV_OHM, X_EQUIV_OHM, V_G, K_SG, SKSS, \
     PHI_IKSS1_DEGREE, PHI_IKSS2_DEGREE, PHI_IKCV_DEGREE, IKSS_SEQ0, PHI_IKSS_SEQ0_DEGREE, \
     IKSS_SEQ1, PHI_IKSS_SEQ1_DEGREE, IKSS_SEQ2, PHI_IKSS_SEQ2_DEGREE, SC_NOTE, IK, N, R_EQUIV2, X_EQUIV2
 from pandapower.shortcircuit.breaking import _n_factor
@@ -255,6 +255,17 @@ def _calc_ikss_1ph(net, ppci, ppci_0, bus_idx):
 
 
 def _current_source_current(net, ppci, bus_idx):
+    """
+    The current of the sgen that are current sources (IKCV) and what they add to the faults at bus_idx (IKSS2).
+
+    In "3ph" with case "max" and no current_angle_degree it is the last term of formula (34) of IEC 60909-0:2016,
+    1/Zii * sum(Zij * IskPFj), where "Zii, Zij are the absolute values of the elements of the nodal impedance matrix
+    of the positive-sequence system" (7.2.1): a sum of magnitudes.
+
+    Interpretations: with current_angle_degree, the angles the user gives count and the currents add up as phasors;
+    the branch currents are those of the phasors in both cases (IKSS2_PHASOR), so that they balance at every bus. The
+    other faults and use_pre_fault_voltage, which is not a method of the standard, add phasors.
+    """
     case = net._options["case"]
     fault_impedance = net._options["fault_impedance"]
     ppci["bus"][:, IKCV] = 0
@@ -328,7 +339,12 @@ def _current_source_current(net, ppci, bus_idx):
         diagZ[bus_idx] += fault_impedance
         i_kss_2 = ybus_fact(ppci["bus"][:, IKCV] * np.exp(np.deg2rad(ppci["bus"][:, PHI_IKCV_DEGREE]) * 1j)) / diagZ
 
-    ppci["bus"][:, IKSS2] = np.abs(i_kss_2 / baseI)
+    ppci["bus"][:, IKSS2] = ppci["bus"][:, IKSS2_PHASOR] = np.abs(i_kss_2 / baseI)
+    if fault == "3ph" and sgen_angle is None and not type_c:
+        i_abs = np.zeros(len(bus_idx))
+        for bus, i_source in zip(buses, ppci["bus"][buses, IKCV]):
+            i_abs += np.abs(_z_columns(net, ppci, [bus])[bus_idx, 0]) * i_source
+        ppci["bus"][bus_idx, IKSS2] = i_abs / np.abs(diagZ[bus_idx]) / baseI[bus_idx]
     ppci["bus"][:, PHI_IKSS2_DEGREE] = np.angle(i_kss_2, deg=True) if fault == "3ph" else 0
     ppci["bus"][buses, IKCV] /= baseI[buses]
 
@@ -602,7 +618,7 @@ def _calc_branch_currents_complex(net, ppci, bus_idx):
     current_sources = any(~np.isnan(ppci["bus"][:, IKCV])) and np.any(ppci["bus"][:, IKCV] != 0)
     if current_sources:
         ikcv = ppci["bus"][:, IKCV] * np.exp(np.deg2rad(ppci["bus"][:, PHI_IKCV_DEGREE]) * 1j)
-        ikss2 = ppci["bus"][:, IKSS2] * np.exp(1j * np.deg2rad(ppci["bus"][:, PHI_IKSS2_DEGREE]))
+        ikss2 = ppci["bus"][:, IKSS2_PHASOR] * np.exp(1j * np.deg2rad(ppci["bus"][:, PHI_IKSS2_DEGREE]))
         current = np.where(_in_island(ppci, bus_idx), ikcv, 0.)
         # np.fill_diagonal(current, current.diagonal() - ikss2)
         for ix, b in enumerate(bus_idx):

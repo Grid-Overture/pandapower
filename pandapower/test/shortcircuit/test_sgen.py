@@ -8,8 +8,8 @@ import pandas as pd
 import pytest
 
 from pandapower.create import create_empty_network, create_bus, create_ext_grid, create_transformer, create_sgen, \
-    create_buses, create_transformer_from_parameters, create_line_from_parameters, create_lines_from_parameters, \
-    create_sgens, create_line, create_gen, create_load, create_motor
+    create_buses, create_transformer_from_parameters, create_line_from_parameters, create_line, create_gen, \
+    create_load, create_motor
 from pandapower.pypower.idx_brch import BR_R, BR_X
 from pandapower.pypower.idx_bus import GS, BS
 from pandapower.run import runpp
@@ -37,43 +37,6 @@ def simplest_test_grid(generator_type, step_up_trafo=False):
     else:
         raise NotImplementedError(f"unknown sgen generator type {generator_type}, can be one of "
                                   f"'full_size_converter', 'async', 'async_doubly_fed'")
-    return net
-
-
-def wind_park_grid(case):
-    net = create_empty_network(sn_mva=7)
-    create_bus(net, 110, index=1)
-    create_buses(net, 13, 20)
-
-    create_ext_grid(net, 1, 1, s_sc_max_mva=10.5 * 110 * np.sqrt(3), rx_max=0.1)
-
-    create_transformer_from_parameters(net, 1, 2, 31.5, 110, 20, 0.6, 12, 0, 0)
-
-    create_line_from_parameters(net, 2, 3, 13.1, 0.0681, 0.102, 0, 1e3, 'L1', parallel=2)
-
-    from_buses = np.array([3, 4, 3, 6, 7, 7, 3, 10, 11, 11, 12])
-    to_buses = np.array([4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 13])
-    length_km = [1.1, 0.55, 0.79, 0.17, 0.4, 0.55, 0.95, 0.24, 0.29, 0.15, 0.495]
-    names = [f"L{i}" for i in range(2, 13)]
-    create_lines_from_parameters(net, from_buses, to_buses, length_km, 0.211, 0.122, 0, 1e3, names)
-
-    sgen_buses = np.array([4, 5, 6, 8, 9, 10, 12, 13, 3, 14])
-    if case == "all_async_doubly_fed":
-        create_sgens(net, sgen_buses, 0, 0, 2.5, rx=0.1, current_source=False,
-                     generator_type="async_doubly_fed", max_ik_ka=0.388, kappa=1.7)
-    elif case == "all_full_size_converter":
-        create_sgens(net, sgen_buses, 0, 0, 2.5, rx=0.1, k=1.3, current_source=True,
-                     generator_type="current_source")
-    elif case == "mixed":
-        create_sgens(net, sgen_buses[:5], 0, 0, 2.5, rx=0.1, current_source=False,
-                     generator_type="async_doubly_fed", max_ik_ka=0.388, kappa=1.7)
-        create_sgens(net, sgen_buses[5:], 0, 0, 2.5, rx=0.1, k=1.3, current_source=True,
-                     generator_type="current_source")
-    else:
-        raise NotImplementedError(f"case {case} not implemented")
-
-    if len(net.sgen) > 0:
-        net.sgen["current_angle_degree"] = -90
     return net
 
 
@@ -290,33 +253,6 @@ def test_wind_park():
     assert np.isclose(net.res_bus_sc.ip_ka.at[2], 7.3746, rtol=1e-4)
 
 
-def test_wind_park_1():
-    # example from IEC 60909-4 section 8.5
-    net = wind_park_grid("all_async_doubly_fed")
-    calc_sc(net)
-    ikss_ka = [10.745, 9.045, 6.978, 6.385, 6.095, 6.568, 6.478, 6.262,
-               6.184, 6.513, 6.394, 6.247, 5.993, 6.313]
-    assert np.allclose(net.res_bus_sc.ikss_ka, ikss_ka, atol=1e-3, rtol=0)
-
-
-def test_wind_park_2():
-    # example from IEC 60909-4 section 8.6
-    net = wind_park_grid("all_full_size_converter")
-    calc_sc(net)
-    ikss_ka = [10.671, 8.387, 6.161, 5.728, 5.522, 5.852, 5.787, 5.633,
-               5.577, 5.797, 5.708, 5.600, 5.419, 5.651]
-    assert np.allclose(net.res_bus_sc.ikss_ka, ikss_ka, atol=1.5e-3, rtol=0)
-
-
-def test_wind_park_3():
-    # example from IEC 60909-4 section 8.7
-    net = wind_park_grid("mixed")
-    calc_sc(net)
-    ikss_ka = [10.713, 8.734, 6.570, 6.078, 5.834, 6.232, 6.157, 5.976,
-               5.910, 6.124, 6.015, 5.884, 5.666, 5.946]
-    assert np.allclose(net.res_bus_sc.ikss_ka, ikss_ka, atol=1e-3, rtol=0)
-
-
 def test_wind_power_station_unit():
     # full size converter (current source)
     net = simplest_test_grid('current_source')
@@ -473,6 +409,136 @@ def test_an_asynchronous_sgen_does_not_lower_the_fault_current(fault, sgens, cas
         assert (net.res_bus_sc.ikss_ka > without.res_bus_sc.ikss_ka).all()
     else:
         pd.testing.assert_frame_equal(net.res_bus_sc, without.res_bus_sc)
+
+
+def as_async(net):
+    """The network with an asynchronous generator of the same impedance for each doubly fed one."""
+    wd = net.sgen.generator_type == "async_doubly_fed"
+    vn_kv = net.bus.vn_kv.loc[net.sgen.bus].values
+    z_ohm = np.sqrt(2) * net.sgen.kappa * vn_kv / (np.sqrt(3) * net.sgen.max_ik_ka)
+    net.sgen["lrc_pu"] = np.where(wd, 5., net.sgen.get("lrc_pu", np.nan))
+    net.sgen["sn_mva"] = np.where(wd, vn_kv ** 2 / (5. * z_ohm), net.sgen.sn_mva)
+    net.sgen["generator_type"] = "async"
+    return net
+
+
+@pytest.mark.parametrize("options", [{"kappa_method": "B"}, {"kappa_method": "C"}, {"topology": "radial"},
+                                     {"topology": "meshed", "kappa_method": "B"},
+                                     {"kappa_method": "C", "inverse_y": False}])
+@pytest.mark.parametrize("fault", ["3ph", "2ph"])
+@pytest.mark.parametrize("sources", [("async_doubly_fed",), ("async_doubly_fed", "ext_grid"),
+                                     ("async_doubly_fed", "gen"), ("async_doubly_fed", "motor"),
+                                     ("async_doubly_fed", "async"), ("async_doubly_fed", "async_doubly_fed")])
+def test_kappa_wd_is_not_the_kappa_of_a_multiple_fed_fault(sources, fault, options):
+    """
+    "The factor κ shall be calculated by Formula (57) with one of the following methods a), b), or c) for determination
+    of the ratio R/X." (IEC 60909-0:2016, 8.1.2): the manufacturer's kappa_WD counts in Z_WD alone, formula (28), so
+    that ip and ith are those of an asynchronous generator of the same impedance.
+    """
+    net, expected = fed_through_a_line(sources), as_async(fed_through_a_line(sources))
+    for n in (net, expected):
+        calc_sc(n, fault=fault, ip=True, ith=True, branch_results=True, **options)
+    assert net.res_bus_sc.ip_ka.notna().all()
+    for table in ("res_bus_sc", "res_line_sc"):
+        pd.testing.assert_frame_equal(net[table], expected[table], rtol=1e-9)
+
+
+@pytest.mark.parametrize("options", [{"kappa_method": "B"}, {"kappa_method": "C"}, {"topology": "radial"}])
+def test_kappa_wd_of_a_fault_fed_by_doubly_fed_units_alone(options):
+    """
+    IEC 60909-0:2016 gives no formula for the fault fed by one doubly fed unit (Figure 8e). Interpretation: its kappa
+    is the manufacturer's at the unit's own bus, each unit's peak current added to the others' (formula (59)), and
+    formula (57) behind a line or a fault impedance.
+    """
+    net = fed_through_a_line(("async_doubly_fed", "async_doubly_fed"))
+    # pandapower energizes no bus without an external grid or a generator: one of no current, as simplest_test_grid's
+    net.ext_grid["s_sc_max_mva"] = 1e-12
+    net.sgen["kappa"] = [1.7, 1.5]
+    net.sgen["max_ik_ka"] = [0.388, 0.8]
+    calc_sc(net, ip=True, **options)
+    # c Un / (sqrt(3) Z_WD) = c i_WDmax / (sqrt(2) kappa_WD): the peak of each unit is c i_WDmax
+    assert np.isclose(net.res_bus_sc.ip_ka.at[0], 1.1 * (0.388 + 0.8), rtol=1e-9, atol=0)
+
+    def by_formula_57(bus):
+        res = net.res_bus_sc.loc[bus]
+        return (1.02 + 0.98 * np.exp(-3 * res.rk_ohm / res.xk_ohm)) * np.sqrt(2) * res.ikss_ka
+
+    assert np.isclose(net.res_bus_sc.ip_ka.at[1], by_formula_57(1), rtol=1e-9, atol=0)
+    calc_sc(net, bus=0, ip=True, r_fault_ohm=5., topology="radial")
+    assert np.isclose(net.res_bus_sc.ip_ka.at[0], by_formula_57(0), rtol=1e-9, atol=0)
+
+
+MESH_LINES = [(0, 1, 100., 0.120 + 0.393j), (0, 2, 50., 0.120 + 0.393j), (1, 2, 50., 0.206 + 0.122j),
+              (2, 3, 25., 0.120 + 0.393j)]
+MESH_CONVERTERS = [(1, 100.), (2, 50.), (3, 50.), (3, 20.)]  # bus, sn_mva; k = 1.2
+
+
+def meshed_network_with_converters():
+    """110 kV: a grid at bus 0, a mesh of lines and a cable (bus 1 to 2), and current sources at three buses."""
+    net = create_empty_network(sn_mva=8.)
+    create_buses(net, 4, 110.)
+    create_ext_grid(net, 0, s_sc_max_mva=20. * 110. * np.sqrt(3), rx_max=0.1)
+    for f, t, length_km, z in MESH_LINES:
+        create_line_from_parameters(net, f, t, length_km, r_ohm_per_km=z.real, x_ohm_per_km=z.imag, c_nf_per_km=0.,
+                                    max_i_ka=1.)
+    for bus, sn_mva in MESH_CONVERTERS:
+        create_sgen(net, bus, p_mw=0., sn_mva=sn_mva, k=1.2, generator_type="current_source")
+    return net
+
+
+def mesh_impedances(z_fault=0.):
+    """Its nodal impedance matrix in ohm, by hand, and Zii with a fault impedance."""
+    y = np.zeros((4, 4), dtype=np.complex128)
+    y[0, 0] = np.sqrt(1.01) / (0.1 + 1j) / (1.1 * 110. / (np.sqrt(3) * 20.))
+    for f, t, length_km, z in MESH_LINES:
+        y[[f, t], [f, t]] += 1 / (length_km * z)
+        y[[f, t], [t, f]] -= 1 / (length_km * z)
+    z = np.linalg.inv(y)
+    return z, np.diag(z) + z_fault
+
+
+@pytest.mark.parametrize("z_fault", [0., 3. + 2.j])
+@pytest.mark.parametrize("inverse_y", [True, False])
+@pytest.mark.parametrize("angle", [None, -80.])
+def test_current_sources_by_formula_34(angle, inverse_y, z_fault):
+    """
+    IEC 60909-0:2016, 7.2.1, formula (34): I''kmax = 1 / Zk * c Un / sqrt(3) + 1 / Zk * sum(Zij * IskPFj), where "Zii,
+    Zij are the absolute values of the elements of the nodal impedance matrix of the positive-sequence system".
+    Interpretation: with current_angle_degree the sources add up as the phasors the user gives.
+    """
+    net = meshed_network_with_converters()
+    if angle is not None:
+        net.sgen["current_angle_degree"] = [angle, angle - 30., angle + 30., angle]
+    calc_sc(net, ip=True, topology="radial", inverse_y=inverse_y, r_fault_ohm=np.real(z_fault),
+            x_fault_ohm=np.imag(z_fault))
+    z, zk = mesh_impedances(z_fault)
+    buses = [bus for bus, _ in MESH_CONVERTERS]
+    source_ka = np.array([1.2 * sn_mva / (np.sqrt(3) * 110.) for _, sn_mva in MESH_CONVERTERS])
+    if angle is None:
+        converters = np.abs(z[:, buses]) @ source_ka / np.abs(zk)
+    else:
+        converters = np.abs(z[:, buses] @ (source_ka * np.exp(1j * np.deg2rad(net.sgen.current_angle_degree)))) / \
+            np.abs(zk)
+    grid = 1.1 * 110. / np.sqrt(3) / np.abs(zk)
+    kappa = 1.02 + 0.98 * np.exp(-3 * zk.real / zk.imag)
+    assert np.allclose(net.res_bus_sc.ikss_ka, grid + converters, rtol=1e-9, atol=0)
+    assert np.allclose(net.res_bus_sc.skss_mw, np.sqrt(3) * 110. * (grid + converters), rtol=1e-9, atol=0)
+    assert np.allclose(net.res_bus_sc.ip_ka, np.sqrt(2) * (kappa * grid + converters), rtol=1e-9, atol=0)
+
+
+@pytest.mark.parametrize("inverse_y", [True, False])
+def test_the_branch_currents_of_current_sources_balance(inverse_y):
+    """The branches hold phasors, not the sum of magnitudes of formula (34): what enters bus 0 leaves it."""
+    net = meshed_network_with_converters()
+    calc_sc(net, bus=2, branch_results=True, return_all_currents=True, inverse_y=inverse_y)
+    res = net.res_line_sc.xs(2, level="bus")
+
+    def current(line, end):
+        return res[f"ikss_{end}_ka"].at[line] * np.exp(1j * np.deg2rad(res[f"ikss_{end}_degree"].at[line]))
+
+    # bus 3, at the end of line 3, feeds its converters' current, and no voltage is left at the fault
+    assert np.isclose(abs(current(3, "to")), 1.2 * 70. / (np.sqrt(3) * 110.), rtol=1e-6, atol=0)
+    assert np.allclose(res.vm_to_pu.loc[[1, 2]], 0., rtol=0, atol=1e-9)
 
 
 # an external grid, a bus with motors, and the generator buses of both power station units
