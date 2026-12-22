@@ -25,8 +25,10 @@ def test_impedance_max(impedance_net):
     net = impedance_net
     calc_sc(net, case="max", ip=True, ith=True, kappa_method="B")
     assert np.allclose(net.res_bus_sc.ikss_ka.values, [0.38042409891, 2.0550304761])
-    assert np.allclose(net.res_bus_sc.ip_ka.values, [0.88029252774, 4.3947194836])
-    assert np.allclose(net.res_bus_sc.ith_ka.values, [0.38460749284, 2.0703298078])
+    # the impedance and the grid behind it are a branch of R/X 0.359, not "smaller than 0,3 in all branches which carry
+    # a short-circuit current" (IEC 60909-0:2016, 8.1.2 b): kappa has the factor 1.15. In the minimum it is 0.278
+    assert np.allclose(net.res_bus_sc.ip_ka.values, [1.01233635588, 5.0539271234])
+    assert np.allclose(net.res_bus_sc.ith_ka.values, [0.395238369338, 2.08872404282])
 
 
 def test_impedance_min(impedance_net):

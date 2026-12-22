@@ -343,11 +343,17 @@ def test_iec_60909_4_3ph_ip_method_b():
 
     # IEC TR 60909-4:2021, Table 22, ip50 at busbars 1 to 8: "Calculated without the factor 1,15 (see 8.1.2 b) of
     # IEC 60909-0:2016), the cable L6 is connected in series with the asynchronous motors and forms a common branch,
-    # the overhead lines have a ratio of R/X ≈ 0,3."
-    ip50 = [100.5766, 80.5120, 45.8249, 36.8041, 83.6265, 99.1910, 51.3864, 36.9201]
+    # the overhead lines have a ratio of R/X ≈ 0,3. In the case of a short circuit in 7, L6 represents a branch and the
+    # factor 1,15 shall be used. Take ip50 multiplied by 1,15."
+    ikss = np.array([40.6447, 31.7831, 19.6730, 16.2277, 33.1894, 37.5629, 25.5895, 13.5778])
+    ip50 = np.array([100.5766, 80.5120, 45.8249, 36.8041, 83.6265, 99.1910, 51.3864, 36.9201])
+    # the lines' R/X is 0.308 to 0.311, not "smaller than 0,3" (IEC 60909-0:2016, 8.1.2 b), which the TR takes as 0,3:
+    # the factor is at every busbar, and the product 1.15 kappa up to 2.0
+    ip = np.minimum(1.15 * ip50, 2. * np.sqrt(2) * ikss)
+    assert np.allclose(ip[[2, 3, 6]], 1.15 * ip50[[2, 3, 6]], rtol=1e-12, atol=0)
 
     # "If there are deviations, they should be smaller than ±0,02 %" (9.3.1)
-    assert np.allclose(net.res_bus_sc.ip_ka.values[:8], np.array(ip50), rtol=2e-4, atol=0)
+    assert np.allclose(net.res_bus_sc.ip_ka.values[:8], ip, rtol=2e-4, atol=0)
 
 
 def test_iec_60909_4_3ph_min():

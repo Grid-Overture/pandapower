@@ -14,7 +14,7 @@ from pandapower.auxiliary import _sum_by_group, phase_to_sequence, version_check
 from pandapower.build_branch import _neglected_series_capacitors
 from pandapower.pypower.idx_bus import BUS_I, BASE_KV, PD, QD, GS, BS, VMAX, VMIN, BUS_TYPE, NONE, \
     VM, VA, CID_P, CID_Q, CZD_P, CZD_Q, bus_cols, REF, PV
-from pandapower.pypower.idx_bus_sc import C_MAX, C_MIN, GS_C, BS_C, bus_cols_sc
+from pandapower.pypower.idx_bus_sc import C_MAX, C_MIN, GS_C, BS_C, GS_L, BS_L, bus_cols_sc
 from .pypower.idx_bus_dc import dc_bus_cols, DC_BUS_TYPE, DC_BUS_AREA, DC_VM, DC_ZONE, DC_VMAX, DC_VMIN, DC_P, DC_BUS_I, \
     DC_BASE_KV, DC_NONE, DC_REF, DC_B2B, DC_PD
 from .pypower.idx_ssc import ssc_cols, SSC_BUS, SSC_R, SSC_X, SSC_SET_VM_PU, SSC_X_CONTROL_VA, SSC_X_CONTROL_VM, \
@@ -410,7 +410,7 @@ def _build_bus_ppc(net, ppc, sequence=None):
         bus_sc = np.empty(shape=(n_bus_ppc, bus_cols_sc), dtype=np.float64)
         bus_sc.fill(np.nan)
         ppc["bus"] = np.hstack((ppc["bus"], bus_sc))
-        ppc["bus"][:, [GS_C, BS_C]] = 0.
+        ppc["bus"][:, [GS_C, BS_C, GS_L, BS_L]] = 0.
 
     # apply consecutive bus numbers
     ppc["bus"][:, BUS_I] = np.arange(n_bus_ppc)
@@ -1166,6 +1166,8 @@ def _add_load_sc_impedances_ppc(net, ppc):
         # buses, gs, bs = _sum_by_group(element_buses_ppc, s_element_pu.real, s_element_pu.imag)
         ppc["bus"][buses, GS] += gs * baseMVA  # power in p.u. is equal to admittance in p.u.
         ppc["bus"][buses, BS] += bs * baseMVA
+        ppc["bus"][buses, GS_L] += gs * baseMVA
+        ppc["bus"][buses, BS_L] += bs * baseMVA
         _add_admittance_at_fc(ppc, element_buses_ppc, y_element_pu * baseMVA)
 
 
