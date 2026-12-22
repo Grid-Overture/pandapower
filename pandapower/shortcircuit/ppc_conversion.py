@@ -44,10 +44,12 @@ def _init_ppc(net):
     # Add parameter K into ppc
     _add_kt(net, ppc)
     _add_gen_sc_z_kg_ks(net, ppc)
-    _add_sgen_sc_z(net, ppc)
+    sgen_missing = _missing_sgen_data(net)
+    _add_sgen_sc_z(net, ppc, sgen_missing)
     _add_ward_sc_z(net, ppc)
 
     ppci = _ppc2ppci(ppc, net)
+    ppci["internal"]["sgen_missing"] = sgen_missing
 
     return ppc, ppci
 
@@ -178,6 +180,78 @@ def _missing_zero_sequence_data(net, ppc):
     return "; ".join(found[:NAMED_ELEMENTS]) + (" and %d more" % more if more > 0 else "")
 
 
+def _missing_sgen_data(net):
+    """
+    For each row of net.sgen the short-circuit data it lacks, as a text "sgen 3 (rx: missing; lrc_pu: zero)", "" where
+    nothing: a column absent or NaN, or 0 where that gives no impedance. They are the data the case reads, of the sgen
+    in service at an energized bus:
+
+        generator_type "async", case "max": sn_mva, lrc_pu, rx
+        generator_type "async_doubly_fed", case "max": max_ik_ka, kappa, rx
+        current_source, case "max" or use_pre_fault_voltage: sn_mva, k, with use_pre_fault_voltage kappa, and in a
+            "3ph" fault current_angle_degree where the column exists; 0 is a value of each
+
+    With use_pre_fault_voltage a k of NaN is no missing one: the current is the limit kappa.
+
+    An sgen named here is left out of the network, so that the parts of it nothing joins to the sgen can be solved;
+    the faults of its own island need its data, and are not computed (calc_sc._faults_to_solve).
+    """
+    sgen = net.sgen
+    found = np.full(len(sgen), "", dtype=object)
+    type_c = net._options["use_pre_fault_voltage"]
+    maximum = net._options["case"] == "max"
+    energized = net._is_elements_final["sgen"]
+    if not (maximum or type_c) or not np.any(energized):
+        return found
+    needed, not_zero = {}, {}  # column -> the rows that need it, and those that need it other than 0
+
+    def need(rows, columns, columns_not_zero=()):
+        for column in (*columns, *columns_not_zero):
+            needed[column] = needed.get(column, False) | rows
+        for column in columns_not_zero:
+            not_zero[column] = not_zero.get(column, False) | rows
+
+    if maximum and "generator_type" in sgen.columns:
+        need(energized & (sgen.generator_type == "async").values, ["rx"], ["sn_mva", "lrc_pu"])
+        need(energized & (sgen.generator_type == "async_doubly_fed").values, ["rx"], ["max_ik_ka", "kappa"])
+    if "current_source" not in sgen.columns:
+        need(energized, ["current_source"])
+    else:
+        columns = ["sn_mva"]
+        if not type_c or "k" not in sgen.columns:
+            columns.append("k")
+        if type_c:
+            columns.append("kappa")
+        if net._options["fault"] == "3ph" and "current_angle_degree" in sgen.columns:
+            columns.append("current_angle_degree")
+        need(_current_sources(net, energized), columns)
+
+    missing, zero = {}, {}
+    for column, rows in needed.items():
+        values = _column(sgen, column)
+        missing[column] = rows & np.isnan(values)
+        zero[column] = not_zero.get(column, False) & (values == 0)
+    for k in np.flatnonzero(np.any([*missing.values(), *zero.values()], axis=0)):
+        said = ["%s: %s" % (", ".join(columns), what) for what, lacking in (("missing", missing), ("zero", zero))
+                if (columns := [column for column in lacking if lacking[column][k]])]
+        found[k] = "sgen %s (%s)" % (sgen.index[k], "; ".join(said))
+    return found
+
+
+def _current_sources(net, rows):
+    """Which of the given rows of net.sgen (a mask) are current sources; all of them where the flags are all NaN."""
+    current_source = net.sgen.current_source
+    if np.all(current_source.values):
+        return rows
+    return pd.Series(rows & current_source).fillna(False).to_numpy(dtype=bool)
+
+
+def _named_sgens(texts):
+    """The texts of _missing_sgen_data in one, the first NAMED_ELEMENTS in full."""
+    more = len(texts) - NAMED_ELEMENTS
+    return "; ".join(texts[:NAMED_ELEMENTS]) + (" and %d more" % more if more > 0 else "")
+
+
 def _trafo_zero_limits(net, groups):
     """
     {row of net.trafo: the columns to name} of the transformers whose magnetizing data leave an earthed winding with
@@ -305,7 +379,7 @@ def _add_ward_sc_z(net, ppc):
         _add_admittance_at_fc(ppc, ward_buses_ppc, y_ward_pu)
 
 
-def _add_sgen_sc_z(net, ppc):
+def _add_sgen_sc_z(net, ppc, sgen_missing):
     # implement wind power station unit
     # implement doubly fed asynchronous generator
     # todo: what is this "_is_elements_final" thing?
@@ -314,7 +388,9 @@ def _add_sgen_sc_z(net, ppc):
     if net._options["case"] == "min" or len(net.sgen) == 0 or "generator_type" not in net.sgen.columns:
         return
 
-    sgen_wd = net.sgen.loc[net.sgen.in_service & (net.sgen.generator_type=="async_doubly_fed")]
+    # one whose data are missing is left out (_missing_sgen_data)
+    complete = sgen_missing == ""
+    sgen_wd = net.sgen.loc[complete & net.sgen.in_service & (net.sgen.generator_type=="async_doubly_fed")]
     if len(sgen_wd) > 0:
         sgen_buses = sgen_wd.bus.values
         sgen_buses_ppc = net["_pd2ppc_lookups"]["bus"][sgen_buses]
@@ -337,7 +413,7 @@ def _add_sgen_sc_z(net, ppc):
         # add kappa for peak current
         ppc['bus'][sgen_buses_ppc, KAPPA] = kappa
 
-    sgen_g = net.sgen.loc[net.sgen.in_service & (net.sgen.generator_type=="async")]
+    sgen_g = net.sgen.loc[complete & net.sgen.in_service & (net.sgen.generator_type=="async")]
     if len(sgen_g) > 0:
         sgen_buses = sgen_g.bus.values
         sgen_buses_ppc = net["_pd2ppc_lookups"]["bus"][sgen_buses]
@@ -345,9 +421,8 @@ def _add_sgen_sc_z(net, ppc):
         vn_net = net.bus.loc[sgen_buses, "vn_kv"].values
         base_z_ohm = vn_net ** 2 # / net.sn_mva  # by logic it must by divided by sn_mva, but why is it wrong?
 
-        i_rg_ka = sgen_g.sn_mva / (vn_net * np.sqrt(3))
-        lrc_pu, rx = _column(sgen_g, "lrc_pu"), _column(sgen_g, "rx")
-        z_g_ohm = 1 / lrc_pu * np.square(vn_net) / sgen_g.sn_mva.values
+        sn_mva, lrc_pu, rx = (_column(sgen_g, column) for column in ("sn_mva", "lrc_pu", "rx"))
+        z_g_ohm = 1 / lrc_pu * np.square(vn_net) / sn_mva
         z_g_complex_ohm = (rx + 1j) * z_g_ohm / (np.sqrt(1 + np.square(rx)))
         z_g_complex_pu = z_g_complex_ohm / base_z_ohm
         y_g_pu = 1 / z_g_complex_pu

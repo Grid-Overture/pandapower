@@ -597,5 +597,223 @@ def test_min_with_wind_power_station_units_alone_is_not_computed(generator_type,
     assert (net.res_bus_sc.note == "no source in service").all()
 
 
+SGEN_DATA = {"async": {"sn_mva": 2.5, "rx": 0.1, "lrc_pu": 5.},
+             "async_doubly_fed": {"rx": 0.1, "max_ik_ka": 0.388, "kappa": KAPPA_WD},
+             "current_source": {"sn_mva": 2.5, "k": 1.2}}
+# the data of which 0 gives no impedance
+NOT_ZERO = ("sn_mva", "lrc_pu", "max_ik_ka", "kappa")
+MISSING = [(generator_type, column, value) for generator_type, data in SGEN_DATA.items() for column in data
+           for value in (np.nan, None) + ((0.,) if column in NOT_ZERO and generator_type != "current_source" else ())]
+
+
+def two_parts(*sgens):
+    """
+    Two parts of the network, nothing between them: buses 0 (110 kV), 1 and 2 (20 kV, behind an YNd transformer and a
+    line), and buses 3 and 4 (20 kV, a line), each with an external grid; and sgens (bus, generator_type).
+    """
+    net = create_empty_network(sn_mva=10.)
+    create_bus(net, 110.)
+    create_buses(net, 4, 20.)
+    for bus in (0, 3):
+        create_source(net, bus, "ext_grid")
+    create_transformer_from_parameters(
+        net, 0, 1, sn_mva=40., vn_hv_kv=110., vn_lv_kv=20., vk_percent=12., vkr_percent=0.5, pfe_kw=0.,
+        i0_percent=0., vector_group="YNd", vk0_percent=11., vkr0_percent=0.5, mag0_percent=100., mag0_rx=0.,
+        si0_hv_partial=0.9)
+    for f, t in ((1, 2), (3, 4)):
+        create_line_from_parameters(net, f, t, length_km=5., r_ohm_per_km=0.12, x_ohm_per_km=0.39, c_nf_per_km=0.,
+                                    max_i_ka=1., r0_ohm_per_km=0.32, x0_ohm_per_km=1.26, c0_nf_per_km=0.,
+                                    endtemp_degree=20.)
+    for bus, generator_type in sgens:
+        create_sgen(net, bus, p_mw=0., generator_type=generator_type,
+                    current_source=generator_type == "current_source", **SGEN_DATA[generator_type])
+    return net
+
+
+def without(net, column, value, sgen=0):
+    """The network with a datum of an sgen NaN or 0, or (None) its column absent."""
+    if value is None:
+        net.sgen = net.sgen.drop(columns=column)
+    else:
+        net.sgen.loc[sgen, column] = value
+    return net
+
+
+def said(column, value, sgen=0):
+    return "sgen data missing or zero: sgen %s (%s: %s)" % (sgen, column, "zero" if value == 0 else "missing")
+
+
+@pytest.mark.parametrize("inverse_y", [True, False])
+@pytest.mark.parametrize("fault", ["3ph", "2ph", "1ph", "2ph-e"])
+@pytest.mark.parametrize("generator_type, column, value", MISSING)
+def test_the_faults_that_need_a_missing_sgen_datum_are_not_computed(generator_type, column, value, fault, inverse_y,
+                                                                    caplog):
+    complete, net = two_parts((2, generator_type)), without(two_parts((2, generator_type)), column, value)
+    options = dict(fault=fault, inverse_y=inverse_y, sequence_results=True)
+    if fault in ("3ph", "2ph"):
+        options.update(ip=True, ith=True)
+    calc_sc(complete, **options)
+    caplog.clear()
+    calc_sc(net, **options)
+    assert (net.res_bus_sc.note.loc[[0, 1, 2]] == said(column, value)).all()
+    assert [r.getMessage() for r in caplog.records if "sgen" in r.getMessage()] == \
+        ["faults not computed: " + said(column, value)]
+    assert net.res_bus_sc.drop(columns=["note", "earth_path"]).loc[[0, 1, 2]].isna().all(axis=None)
+    assert net.res_bus_sc.ikss_ka.loc[[3, 4]].notna().all()
+    pd.testing.assert_frame_equal(net.res_bus_sc.loc[[3, 4]], complete.res_bus_sc.loc[[3, 4]], rtol=1e-9)
+    pd.testing.assert_series_equal(net.res_ext_grid_sc.loc[1], complete.res_ext_grid_sc.loc[1], rtol=1e-9)
+    assert net.res_ext_grid_sc.loc[0].isna().all()
+
+
+@pytest.mark.parametrize("fault", ["3ph", "1ph"])
+def test_each_note_names_the_sgens_of_its_own_part(fault):
+    net = two_parts((2, "async"), (1, "current_source"), (4, "async_doubly_fed"))
+    net.sgen.loc[0, ["rx", "lrc_pu"]] = np.nan, 0.
+    net.sgen.loc[1, "k"] = net.sgen.loc[2, "kappa"] = np.nan
+    calc_sc(net, fault=fault, sequence_results=True)
+    assert net.res_bus_sc.ikss_ka.isna().all()
+    assert (net.res_bus_sc.note.loc[[0, 1, 2]] ==
+            "sgen data missing or zero: sgen 0 (rx: missing; lrc_pu: zero); sgen 1 (k: missing)").all()
+    assert (net.res_bus_sc.note.loc[[3, 4]] == said("kappa", np.nan, 2)).all()
+
+
+@pytest.mark.parametrize("fault", ["3ph", "2ph", "1ph", "2ph-e"])
+@pytest.mark.parametrize("generator_type, column", [("async", "lrc_pu"), ("async_doubly_fed", "max_ik_ka"),
+                                                    ("current_source", "k")])
+def test_a_missing_sgen_datum_no_fault_needs_changes_nothing(generator_type, column, fault, caplog):
+    def out_of_service(net):
+        net.sgen["in_service"] = False
+
+    def bus_out_of_service(net):
+        net.bus.loc[2, "in_service"] = False
+
+    def no_source(net):
+        net.ext_grid.loc[0, "in_service"] = False
+
+    for change, options in ((None, {"case": "min"}), (None, {"bus": [3, 4]}), (out_of_service, {}),
+                            (bus_out_of_service, {}), (no_source, {})):
+        complete, net = two_parts((2, generator_type)), without(two_parts((2, generator_type)), column, None)
+        for n in (complete, net):
+            if change is not None:
+                change(n)
+            calc_sc(n, fault=fault, sequence_results=True, **options)
+        pd.testing.assert_frame_equal(net.res_bus_sc, complete.res_bus_sc)
+        assert net.res_bus_sc.ikss_ka.notna().any()
+    assert not [r for r in caplog.records if "sgen" in r.getMessage()]
+
+
+@pytest.mark.parametrize("fault", ["3ph", "2ph", "1ph"])
+def test_a_missing_current_angle_of_an_sgen(fault):
+    """Only the three-phase fault reads current_angle_degree."""
+    net, without_angle = two_parts((2, "current_source")), two_parts((2, "current_source"))
+    net.sgen["current_angle_degree"] = np.nan
+    calc_sc(net, fault=fault, sequence_results=True)
+    calc_sc(without_angle, fault=fault, sequence_results=True)
+    if fault == "3ph":
+        assert (net.res_bus_sc.note.loc[[0, 1, 2]] == said("current_angle_degree", np.nan)).all()
+        assert net.res_bus_sc.ikss_ka.loc[[0, 1, 2]].isna().all()
+    pd.testing.assert_frame_equal(net.res_bus_sc.loc[[3, 4]], without_angle.res_bus_sc.loc[[3, 4]], rtol=1e-9)
+    assert fault == "3ph" or np.allclose(net.res_bus_sc.ikss_ka, without_angle.res_bus_sc.ikss_ka, rtol=1e-9, atol=0)
+
+
+@pytest.mark.parametrize("case", ["max", "min"])
+def test_ib_and_ik_with_a_missing_sgen_datum(case):
+    options = dict(case=case, ik=True, ib=case == "max", tmin_s=0.1)
+    complete, net = two_parts((2, "async")), without(two_parts((2, "async")), "rx", np.nan)
+    for n in (complete, net):
+        calc_sc(n, **options)
+    needed = [0, 1, 2] if case == "max" else []
+    assert net.res_bus_sc.loc[needed].isna().all(axis=None)
+    rest = net.bus.index.difference(needed)
+    pd.testing.assert_frame_equal(net.res_bus_sc.loc[rest], complete.res_bus_sc.loc[rest], rtol=1e-9)
+
+
+@pytest.mark.parametrize("case", ["max", "min"])
+@pytest.mark.parametrize("column, value", [("k", None), ("kappa", None), ("kappa", np.nan), ("sn_mva", np.nan)])
+def test_a_missing_sgen_datum_of_the_superposition_method(column, value, case):
+    def network():
+        net = two_parts((2, "current_source"))
+        net.sgen["kappa"] = 1.3
+        return net
+
+    for bus in (0, 3):
+        complete, net = network(), without(network(), column, value)
+        for n in (complete, net):
+            runpp(n)
+            calc_sc(n, bus=bus, case=case, use_pre_fault_voltage=True, sequence_results=True)
+        if bus == 0:
+            assert np.isnan(net.res_bus_sc.ikss_ka.at[0])
+            assert net.res_bus_sc.note.at[0] == said(column, value)
+        else:
+            pd.testing.assert_frame_equal(net.res_bus_sc, complete.res_bus_sc, rtol=1e-9)
+
+
+BRANCH_TABLES = ("res_line_sc", "res_trafo_sc")
+
+
+@pytest.mark.parametrize("branches", [None, {"line": [0, 1], "trafo": [0]}])
+@pytest.mark.parametrize("inverse_y", [True, False])
+@pytest.mark.parametrize("fault", ["3ph", "2ph", "1ph", "2ph-e"])
+@pytest.mark.parametrize("generator_type, column", [("async", "lrc_pu"), ("current_source", "k")])
+def test_the_branches_of_every_fault_with_a_missing_sgen_datum(generator_type, column, fault, inverse_y, branches):
+    complete, net = two_parts((2, generator_type)), without(two_parts((2, generator_type)), column, np.nan)
+    for n in (complete, net):
+        calc_sc(n, fault=fault, inverse_y=inverse_y, branch_results=True, return_all_currents=True,
+                sequence_results=True, branches=branches)
+    for table in BRANCH_TABLES:
+        found, expected = net[table], complete[table]
+        needed = found.index.get_level_values("bus").isin([0, 1, 2])
+        assert found[needed].isna().all(axis=None)
+        pd.testing.assert_frame_equal(found[~needed], expected[~needed], rtol=1e-9)
+
+
+@pytest.mark.parametrize("bus", [None, [3, 4], [0, 1, 2]])
+@pytest.mark.parametrize("case", ["max", "min"])
+@pytest.mark.parametrize("fault", ["3ph", "2ph", "1ph", "2ph-e"])
+@pytest.mark.parametrize("generator_type, column", [("async", "lrc_pu"), ("current_source", "k")])
+def test_the_branches_over_the_faults_with_a_missing_sgen_datum(generator_type, column, fault, case, bus):
+    peak = fault in ("3ph", "2ph")
+    complete, net = two_parts((2, generator_type)), without(two_parts((2, generator_type)), column, np.nan)
+    for n in (complete, net):
+        calc_sc(n, bus=bus, fault=fault, case=case, branch_results=True, ip=peak, ith=peak)
+    if case == "max" and bus != [3, 4]:
+        assert net.res_line_sc.loc[0].isna().all()
+        assert net.res_trafo_sc.isna().all(axis=None)
+        if bus is None:
+            # the largest of the faults computed
+            calc_sc(complete, bus=[3, 4], fault=fault, case=case, branch_results=True, ip=peak, ith=peak)
+            pd.testing.assert_series_equal(net.res_line_sc.loc[1], complete.res_line_sc.loc[1], rtol=1e-9)
+            assert net.res_line_sc.ikss_ka.at[1] > 0
+    else:
+        for table in BRANCH_TABLES:
+            pd.testing.assert_frame_equal(net[table], complete[table])
+
+
+def test_sgen_and_zero_sequence_data_missing_at_once():
+    net = without(two_parts((2, "async")), "lrc_pu", np.nan)
+    net.line.loc[1, "r0_ohm_per_km"] = np.nan
+    calc_sc(net, fault="1ph", sequence_results=True)
+    zero = "zero-sequence data missing or zero: line 1 (r0_ohm_per_km: missing)"
+    assert net.res_bus_sc.ikss_ka.isna().all()
+    assert list(net.res_bus_sc.note) == 3 * [zero + "; " + said("lrc_pu", np.nan)] + 2 * [zero]
+
+
+def test_an_sgen_table_without_the_flag_current_source():
+    net = without(two_parts((2, "current_source")), "current_source", None)
+    calc_sc(net, sequence_results=True)
+    assert (net.res_bus_sc.note.loc[[0, 1, 2]] == said("current_source", None)).all()
+    assert net.res_bus_sc.ikss_ka.loc[[3, 4]].notna().all()
+
+
+@pytest.mark.parametrize("generator_type", WIND_DATA)
+def test_an_asynchronous_sgen_marked_as_a_current_source_needs_k(generator_type):
+    """create_sgen leaves current_source True, and k out of the table, whatever the generator_type."""
+    net = two_parts()
+    create_sgen(net, 2, p_mw=0., generator_type=generator_type, **{"sn_mva": 2.5, **SGEN_DATA[generator_type]})
+    calc_sc(net, sequence_results=True)
+    assert (net.res_bus_sc.note.loc[[0, 1, 2]] == said("k", None)).all()
+    assert net.res_bus_sc.ikss_ka.loc[[3, 4]].notna().all()
+
+
 if __name__ == '__main__':
     pytest.main([__file__, "-xs"])

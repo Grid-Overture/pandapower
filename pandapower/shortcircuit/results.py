@@ -15,7 +15,7 @@ from pandapower.pypower.idx_bus import BUS_TYPE, BASE_KV, NONE
 from pandapower.results_branch import _copy_switch_results_from_branches
 from pandapower.results import BRANCH_RESULTS_KEYS
 from pandapower.shortcircuit.currents import _phase_currents, NO_EARTH_PATH, SOLVED_AS_2PH, ZERO_UNSOLVED, \
-    IMPEDANCES_CANCEL, ZERO_DATA, ZERO_NOT_HELD, _switch_ends
+    IMPEDANCES_CANCEL, ZERO_DATA, ZERO_NOT_HELD, SGEN_DATA, _switch_ends
 from pandapower.shortcircuit.impedance import EQUIPMENT, LINE_CAPACITANCE
 from pandapower.shortcircuit.kappa import _kappa
 from pandapower.shortcircuit.ppc_conversion import NAMED_ELEMENTS
@@ -32,6 +32,7 @@ SC_NOTES = {
     IMPEDANCES_CANCEL: "the sequence impedances cancel",
     ZERO_DATA: "zero-sequence data missing or zero",
     ZERO_NOT_HELD: "zero sequence not held",
+    SGEN_DATA: "sgen data missing or zero",
 }
 # res_bus_sc.earth_path of each EARTH_PATH; "none" where the note says there is no path to earth
 EARTH_PATHS = {EQUIPMENT: "equipment", LINE_CAPACITANCE: "line capacitance"}
@@ -221,6 +222,13 @@ def _get_bus_sequence_results(net, ppc, ppc_0, ppc_index):
             # the buses carry ZERO_DATA: its note names both
             notes[ZERO_DATA] += "; " + notes[ZERO_NOT_HELD]
     note = np.array([notes.get(code, "") if code == code else "" for code in bus[:, SC_NOTE]], dtype=object)
+    if "sgen_missing_at" in ppc["internal"]:
+        at = ppc["internal"]["sgen_missing_at"]
+        for k in np.flatnonzero(ppc_index < len(at)):
+            if at[ppc_index[k]]:
+                said = "%s: %s" % (SC_NOTES[SGEN_DATA], at[ppc_index[k]])
+                # with zero-sequence data missing too, the note names both
+                note[k] = said if bus[k, SC_NOTE] == SGEN_DATA or not note[k] else "%s; %s" % (note[k], said)
     if np.all(ppc["bus"][:, BUS_TYPE] == NONE):
         note[:] = "no source in service"
     else:
