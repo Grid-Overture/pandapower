@@ -7,7 +7,6 @@ import warnings
 from collections import deque
 
 import numpy as np
-import pandas as pd
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 
@@ -22,6 +21,7 @@ from pandapower.pypower.idx_bus_sc import C_MIN, C_MAX, KAPPA, R_EQUIV, IKSS1, I
     IKSS_SEQ1, PHI_IKSS_SEQ1_DEGREE, IKSS_SEQ2, PHI_IKSS_SEQ2_DEGREE, SC_NOTE, IK, N
 from pandapower.shortcircuit.breaking import _n_factor
 from pandapower.shortcircuit.impedance import _calc_zbus_diag
+from pandapower.shortcircuit.ppc_conversion import _current_sources
 
 import logging
 
@@ -38,6 +38,7 @@ ZERO_UNSOLVED = 3  # the zero-sequence network could not be factorized or invert
 IMPEDANCES_CANCEL = 4  # the sequence impedances in series add up to zero
 ZERO_DATA = 5  # a fault to earth where zero-sequence data are missing or zero (the elements in ppc["zero_missing"])
 ZERO_NOT_HELD = 6  # a fault to earth where an element's zero sequence is not held yet (ppc["zero_not_held"])
+SGEN_DATA = 7  # a fault in the island of an sgen whose data are missing or zero (internal "sgen_missing_at")
 # with branch_results and return_all_currents, the faults are solved in groups whose per-fault arrays hold
 # about this many entries (n_bus + n_branch per fault), so that a sweep's memory does not grow with it
 BRANCH_RESULTS_ENTRIES = 1e7
@@ -260,14 +261,13 @@ def _current_source_current(net, ppci, bus_idx):
     # _is_elements_final exists for some reason, and weirdly it can be different than _is_elements. 
     # it is not documented anywhere why it exists and I don't have any time to find out, but this here fixes the problem.
 
-    if np.all(net.sgen.current_source.values):
-        sgen = net.sgen[net._is_elements_final["sgen"]]
-    else:
-        sgen = net.sgen[net._is_elements_final["sgen"] & net.sgen.current_source]
+    # one whose data are missing is left out: the faults of its island are not computed (_missing_sgen_data)
+    complete = net._is_elements_final["sgen"] & (ppci["internal"]["sgen_missing"] == "")
+    if not np.any(complete):
+        return
+    sgen = net.sgen[_current_sources(net, complete)]
     if len(sgen) == 0:
         return
-    if any(pd.isnull(sgen.sn_mva)):
-        raise ValueError("sn_mva needs to be specified for all sgens in net.sgen.sn_mva")
     if "current_angle_degree" in sgen.columns:
         sgen_angle = np.deg2rad(sgen.current_angle_degree.values)
     else:
@@ -276,12 +276,6 @@ def _current_source_current(net, ppci, bus_idx):
     baseI = ppci["internal"]["baseI"]
     sgen_buses = sgen.bus.values
     sgen_buses_ppc = bus_lookup[sgen_buses]
-
-    if "k" not in sgen:
-        raise ValueError("Nominal to short-circuit current has to specified in net.sgen.k")
-    if type_c and "kappa" not in sgen:
-        raise ValueError("Max. short-circuit current in p.u. must be specified in net.sgen.kappa for the "
-                         "short-circuit calculation with superposition method")
 
     if type_c:
         # voltage difference between pre-fault condition and the voltage from the calculation with

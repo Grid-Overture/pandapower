@@ -13,18 +13,20 @@ from scipy.sparse.linalg import factorized
 from pandapower.auxiliary import _clean_up, _add_ppc_options, _add_sc_options, _add_auxiliary_elements
 from pandapower.build_branch import _series_capacitors
 from pandapower.pd2ppc_zero import _pd2ppc_zero
-from pandapower.pypower.idx_brch_sc import K_ST
+from pandapower.pypower.idx_brch import F_BUS
+from pandapower.pypower.idx_brch_sc import K_ST, IKSS_F, IKSS_T, IP_F, IP_T, ITH_F, ITH_T, PKSS_F, QKSS_F, PKSS_T, \
+    QKSS_T, VKSS_MAGN_F, VKSS_MAGN_T, VKSS_ANGLE_F, VKSS_ANGLE_T, IKSS_ANGLE_F, IKSS_ANGLE_T
 from pandapower.pypower.idx_bus_sc import R_EQUIV, X_EQUIV, SC_NOTE
 from pandapower.results import _copy_results_ppci_to_ppc, BRANCH_RESULTS_KEYS
 from pandapower.results import init_results
 from pandapower.shortcircuit.currents import _calc_ikss, \
     _calc_ikss_1ph, _calc_ip, _calc_ith, _calc_branch_currents, _calc_branch_currents_complex, \
-    _calc_branch_sequences, _chosen_branch_rows, _fault_groups, ZERO_DATA, ZERO_NOT_HELD
+    _calc_branch_sequences, _chosen_branch_rows, _fault_groups, _islands, ZERO_DATA, ZERO_NOT_HELD, SGEN_DATA
 from pandapower.shortcircuit.breaking import _breaking_sources, _calc_ib_ik, _Topology, _warn_ib_ik, TMIN_S
 from pandapower.shortcircuit.impedance import _calc_zbus, _calc_ybus, _calc_ybus_zero, _calc_rx, _inverse
 from pandapower.shortcircuit.kappa import _add_kappa_to_ppc
 from pandapower.shortcircuit.ppc_conversion import _init_ppc, _create_k_updated_ppci, _get_is_ppci_bus, \
-    _missing_zero_sequence_data, _zero_sequence_not_held
+    _missing_zero_sequence_data, _zero_sequence_not_held, _named_sgens
 from pandapower.shortcircuit.results import _extract_results, _copy_result_to_ppci_orig
 
 import logging
@@ -33,6 +35,9 @@ logger = logging.getLogger(__name__)
 
 # the tables with branch results
 BRANCH_TABLES = ("line", "trafo", "trafo3w", "impedance", "switch")
+# the ppci columns of the branch results over every fault
+BRANCH_RESULTS_COLUMNS = [IKSS_F, IKSS_T, IP_F, IP_T, ITH_F, ITH_T, IKSS_ANGLE_F, IKSS_ANGLE_T, PKSS_F, QKSS_F, PKSS_T,
+                          QKSS_T, VKSS_MAGN_F, VKSS_MAGN_T, VKSS_ANGLE_F, VKSS_ANGLE_T]
 
 
 def calc_sc(net, bus=None,
@@ -52,6 +57,10 @@ def calc_sc(net, bus=None,
 
     The output is stored in the net.res_bus_sc table as a short_circuit current
     for each bus.
+
+    The faults of the part of the network joined to an sgen whose short-circuit data are missing (k of a current
+    source; lrc_pu, rx and sn_mva, or max_ik_ka, kappa and rx, of an asynchronous one) are not computed (NaN); a
+    warning, and the note of sequence_results, name the sgen and its data.
 
     INPUT:
         **net** (pandapowerNet) pandapower Network
@@ -316,7 +325,7 @@ def _calc_current(net, ppci_orig, bus):
         return
 
     # Select required ppci bus
-    ppci_bus = _get_is_ppci_bus(net, bus)
+    ppci_bus, not_computed = _faults_to_solve(net, ppci_orig, bus)
     if net._options["branch_results"]:
         ppci_orig["internal"]["branch_rows"] = _chosen_branch_rows(net, ppci_orig)
 
@@ -375,8 +384,55 @@ def _calc_current(net, ppci_orig, bus):
 
             _copy_result_to_ppci_orig(ppci_orig, this_ppci, group,
                                       calc_options=net._options)
+    _branch_results_not_computed(net, ppci_orig, not_computed)
     if breaking:
         _warn_ib_ik(notes)
+
+
+def _faults_to_solve(net, ppci, bus):
+    """
+    The internal buses of the faults at bus, those to solve and those not computed: in the island of an sgen whose
+    data are missing (ppc_conversion._missing_sgen_data), every Z_kk holds its impedance and every I''k its current,
+    by the Z_ij of IEC 60909-0:2016, 7.2.1, formula (34) (currents._in_island); in the others, none does. The latter
+    get their SC_NOTE, internal "sgen_missing_at" the sgens and data by bus, and one warning names them.
+    """
+    ppci_bus = _get_is_ppci_bus(net, bus)
+    missing = ppci["internal"]["sgen_missing"]
+    rows = np.flatnonzero(missing != "")
+    if not len(rows):
+        return ppci_bus, ppci_bus[:0]
+    island = _islands(ppci)
+    of_sgen = island[net._pd2ppc_lookups["bus"][net.sgen.bus.values[rows]]]
+    at = np.full(len(island), "", dtype=object)
+    for i in np.unique(of_sgen):
+        at[island == i] = _named_sgens(missing[rows[of_sgen == i]])
+    ppci["internal"]["sgen_missing_at"] = at
+    needed = np.isin(island[ppci_bus], of_sgen)
+    to_solve, not_computed = ppci_bus[~needed], ppci_bus[needed]
+    if len(not_computed):
+        ppci["bus"][not_computed, SC_NOTE] = SGEN_DATA
+        logger.warning("faults not computed: sgen data missing or zero: %s" % _named_sgens(
+            missing[rows[np.isin(of_sgen, island[not_computed])]]))
+    return to_solve, not_computed
+
+
+def _branch_results_not_computed(net, ppci, not_computed):
+    """
+    NaN in the branch results of the faults not computed (_faults_to_solve): in each of them with
+    return_all_currents, else at the branches of their islands, whose largest or smallest current is not known.
+    """
+    if not net._options["branch_results"] or not len(not_computed):
+        return
+    internal = ppci["internal"]
+    if not net._options["return_all_currents"]:
+        island = _islands(ppci)
+        rows = np.isin(island[ppci["branch"][:, F_BUS].real.astype(np.int64)], island[not_computed])
+        ppci["branch"][np.ix_(rows, BRANCH_RESULTS_COLUMNS)] = np.nan
+    elif "br_res_ks_ppci_bus" in internal:
+        for key in BRANCH_RESULTS_KEYS:
+            if key in internal:
+                internal[key] = np.c_[internal[key], np.full((len(internal[key]), len(not_computed)), np.nan)]
+        internal["br_res_ks_ppci_bus"] = np.r_[internal["br_res_ks_ppci_bus"], not_computed]
 
 
 def _calc_sc(net, bus):
@@ -494,6 +550,8 @@ def _calc_sc_1ph(net, bus):
     _add_auxiliary_elements(net)
     # pos. seq bus impedance
     ppc, ppci = _init_ppc(net)
+    if ppci["bus"].shape[0]:
+        ppci_bus, not_computed = _faults_to_solve(net, ppci, bus)
     zero_missing = _missing_zero_sequence_data(net, ppc) if ppci["bus"].shape[0] else ""
     zero_not_held = _zero_sequence_not_held(net, ppc) if ppci["bus"].shape[0] else ""
     if not ppci["bus"].shape[0] or zero_missing or zero_not_held:
@@ -507,11 +565,12 @@ def _calc_sc_1ph(net, bus):
             ppc["zero_not_held"] = zero_not_held
         if zero_missing or zero_not_held:
             ppc["bus"][:, SC_NOTE] = ZERO_DATA if zero_missing else ZERO_NOT_HELD
+            if "sgen_missing_at" in ppci["internal"]:
+                ppc["internal"]["sgen_missing_at"] = ppci["internal"]["sgen_missing_at"]
         _extract_results(net, ppc, ppc, bus=bus)
         _clean_up(net)
         return
     # Create k updated ppci
-    ppci_bus = _get_is_ppci_bus(net, bus)
     _, ppci, _ = _create_k_updated_ppci(net, ppci, ppci_bus=ppci_bus)
     _calc_ybus(ppci)
 
@@ -526,7 +585,6 @@ def _calc_sc_1ph(net, bus):
         ppci["internal"]["ybus_fact"] = factorized(ppci["internal"]["Ybus"])
     ppci_0["internal"]["zero_solved"] = _solve_zero_sequence(net, ppci_0)
 
-    ppci_bus = _get_is_ppci_bus(net, bus)
     if net._options["branch_results"]:
         ppci["internal"]["branch_rows"] = _chosen_branch_rows(net, ppci)
     solved, kept = [], {}
@@ -552,6 +610,7 @@ def _calc_sc_1ph(net, bus):
         ppci["bus"][group] = rows
     for key, parts in kept.items():
         ppci["internal"][key] = np.concatenate(parts, axis=parts[0].ndim - 1)
+    _branch_results_not_computed(net, ppci, not_computed)
 
     ppc_0 = _copy_results_ppci_to_ppc(ppci_0, ppc_0, "sc")
     ppc = _copy_results_ppci_to_ppc(ppci, ppc, "sc")
