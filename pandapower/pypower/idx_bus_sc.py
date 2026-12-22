@@ -95,4 +95,12 @@ KAPPA_WD = start + 54
 # the branch currents; IKSS2 is the sum of their magnitudes where formula (34) gives it
 IKSS2_PHASOR = start + 55
 
-bus_cols_sc = 56
+# what the negative-sequence network adds to GS, BS for the sgen of the bus: their Y(2) - Y(1)
+GS_SGEN2 = start + 56
+BS_SGEN2 = start + 57
+
+# by how much the current sources raise the voltage of the equivalent source at a faulted bus, relative to it, and so
+# every current of an unbalanced fault: sum(Z(1)ij I(1)skj) / (c Un / sqrt(3)) (currents._current_source_current)
+SOURCE_RISE = start + 58
+
+bus_cols_sc = 59

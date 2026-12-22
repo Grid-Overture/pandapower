@@ -18,7 +18,7 @@ from pandapower.pypower.idx_bus import GS, BS, BASE_KV, BUS_TYPE, NONE
 from pandapower.pypower.idx_brch import BR_X, BR_R, T_BUS, F_BUS, BR_STATUS
 from pandapower.pypower.idx_bus_sc import C_MAX, K_G, K_SG, V_G, \
     PS_TRAFO_IX, GS_P, BS_P, GS_GEN, BS_GEN, GS_IN, BS_IN, GS_P_IN, BS_P_IN, GS_GEN2, BS_GEN2, GS_IN2, BS_IN2, \
-    GS_WD, BS_WD, KAPPA_WD
+    GS_WD, BS_WD, KAPPA_WD, GS_SGEN2, BS_SGEN2
 from pandapower.pypower.idx_brch_sc import K_T, K_ST
 
 import logging
@@ -35,7 +35,9 @@ def _get_is_ppci_bus(net, bus):
 def _init_ppc(net):
     _check_sc_data_integrity(net)
     _add_auxiliary_elements(net)
-    net._options["gen_left_out"], left_out_notes = _generators_left_out(net)
+    gen_left_out, gen_left_out_notes = _left_out(net, "gen")
+    sgen_left_out, sgen_left_out_notes = _left_out(net, "sgen")
+    net._options["left_out"] = {"gen": gen_left_out, "sgen": sgen_left_out}
     ppc, _ = _pd2ppc(net)
 
     # Init the required columns to nan
@@ -46,9 +48,11 @@ def _init_ppc(net):
     # Add parameter K into ppc
     _add_kt(net, ppc)
     _add_gen_sc_z_kg_ks(net, ppc)
-    ppc["gen_notes"] = np.where(net._options["gen_left_out"], left_out_notes, ppc.get("gen_notes", ""))
+    ppc["gen_notes"] = np.where(gen_left_out, gen_left_out_notes, ppc.get("gen_notes", ""))
     sgen_missing = _missing_sgen_data(net)
-    _add_sgen_sc_z(net, ppc, sgen_missing)
+    z1_sgen = _add_sgen_sc_z(net, ppc, sgen_missing)
+    ppc["sgen_notes"] = np.where(sgen_left_out, sgen_left_out_notes,
+                                 _add_sgen_negative_sequence(net, ppc, sgen_missing, z1_sgen))
     _add_ward_sc_z(net, ppc)
 
     ppci = _ppc2ppci(ppc, net)
@@ -56,20 +60,22 @@ def _init_ppc(net):
 
     return ppc, ppci
 
-def _generators_left_out(net):
+def _left_out(net, table):
     """
-    Whether each row of net.gen is left out of the calculation, as if out of service, for a negative r2_ohm or x2_ohm,
-    and a text naming the values, "" where there are none. A warning names the generators in service left out.
+    Whether each row of net.gen or net.sgen (table) is left out of the calculation, as if out of service, for a negative
+    r2_ohm or x2_ohm, and a text naming the values, "" where there are none. A warning names the elements in service
+    left out.
     """
+    element = net[table]
     said = [["%s %g" % (c, v) for c, v in zip(("r2_ohm", "x2_ohm"), values) if v < 0]
-            for values in zip(_column(net.gen, "r2_ohm"), _column(net.gen, "x2_ohm"))]
-    if net._options["fault"] == "3ph":
-        said = [[]] * len(net.gen)  # Z(2) takes no part in it
+            for values in zip(_column(element, "r2_ohm"), _column(element, "x2_ohm"))]
+    if net._options["fault"] == "3ph" or (table == "sgen" and net._options["case"] == "min"):
+        said = [[]] * len(element)  # Z(2) takes no part in it
     left_out = np.array([bool(s) for s in said], dtype=bool)
     text = "left out of the calculation, negative %s"
     notes = np.array([text % ", ".join(s) if s else "" for s in said], dtype=object)
-    warned = ["gen %s: %s" % (net.gen.index[k], notes[k])
-              for k in np.flatnonzero(left_out & net.gen.in_service.values.astype(bool))]
+    warned = ["%s %s: %s" % (table, element.index[k], notes[k])
+              for k in np.flatnonzero(left_out & element.in_service.values.astype(bool))]
     if warned:
         more = len(warned) - NAMED_ELEMENTS
         logger.warning(" | ".join(warned[:NAMED_ELEMENTS]) + (" and %d more" % more if more > 0 else ""))
@@ -192,7 +198,7 @@ def _missing_zero_sequence_data(net, ppc):
     if len(net.gen) and "earthed" in net.gen.columns:
         r0, x0 = column("gen", "r0_ohm"), column("gen", "x0_ohm")
         rn, xn = np.nan_to_num(column("gen", "rn_ohm")), np.nan_to_num(column("gen", "xn_ohm"))
-        check("gen", "bus", ["r0_ohm", "x0_ohm"], rows=_earthed(net.gen) & ~net._options["gen_left_out"],
+        check("gen", "bus", ["r0_ohm", "x0_ohm"], rows=_earthed(net.gen) & ~net._options["left_out"]["gen"],
               zero=lambda k: r0[k] == 0 and x0[k] == 0 and rn[k] == 0 and xn[k] == 0,
               zero_columns=lambda k: ["r0_ohm", "x0_ohm", "rn_ohm", "xn_ohm"])
 
@@ -213,8 +219,9 @@ def _missing_sgen_data(net):
 
         generator_type "async", case "max": sn_mva, lrc_pu, rx
         generator_type "async_doubly_fed", case "max": max_ik_ka, kappa, rx
-        current_source, case "max" or use_pre_fault_voltage: sn_mva, k, with use_pre_fault_voltage kappa, and in a
-            "3ph" fault current_angle_degree where the column exists; 0 is a value of each
+        current_source, case "max" or use_pre_fault_voltage: sn_mva, k (in an unbalanced fault k_2ph or k_1ph
+            instead, where given: _source_current_factor), with use_pre_fault_voltage kappa, and
+            current_angle_degree where the column exists; 0 is a value of each
 
     With use_pre_fault_voltage a k of NaN is no missing one: the current is the limit kappa.
 
@@ -247,13 +254,13 @@ def _missing_sgen_data(net):
             columns.append("k")
         if type_c:
             columns.append("kappa")
-        if net._options["fault"] == "3ph" and "current_angle_degree" in sgen.columns:
+        if _source_angles(net) is not None:
             columns.append("current_angle_degree")
         need(_current_sources(net, energized), columns)
 
     missing, zero = {}, {}
     for column, rows in needed.items():
-        values = _column(sgen, column)
+        values = _source_current_factor(net)[0] if column == "k" else _column(sgen, column)
         missing[column] = rows & np.isnan(values)
         zero[column] = not_zero.get(column, False) & (values == 0)
     for k in np.flatnonzero(np.any([*missing.values(), *zero.values()], axis=0)):
@@ -269,6 +276,36 @@ def _current_sources(net, rows):
     if np.all(current_source.values):
         return rows
     return pd.Series(rows & current_source).fillna(False).to_numpy(dtype=bool)
+
+
+def _source_current_factor(net):
+    """
+    For each row of net.sgen its source current over its rated current in the fault, and the column of net.sgen that
+    is missing where k, that of the three-phase fault, takes its place ("" elsewhere).
+
+    k_2ph is I(1)sk2PF (IEC 60909-0:2016, 3.26: "in case of a line-to-line short circuit or a line-to-line short
+    circuit with earth connection") and k_1ph is I(1)sk1PF (3.27: "in case of a line-to-earth short-circuit"), both of
+    the positive-sequence system.
+
+    Interpretation: "The source current depends on the type of short circuit and has to be provided by the
+    manufacturer." (6.9) gives nothing to take without it. There it is k, on the high side of a maximum current where k
+    is the converter's current limit.
+    """
+    k = _column(net.sgen, "k")
+    column = {"2ph": "k_2ph", "2ph-e": "k_2ph", "1ph": "k_1ph"}.get(net._options["fault"])
+    if column is None or net._options["use_pre_fault_voltage"]:
+        return k, np.full(len(k), "", dtype=object)
+    given = _column(net.sgen, column)
+    missing = np.isnan(given)
+    return np.where(missing, k, given), np.where(missing, column, "").astype(object)
+
+
+def _source_angles(net):
+    """
+    current_angle_degree of each row of net.sgen, the angle of its source current in the positive sequence, referred to
+    the equivalent voltage source; None without the column. It counts in every fault.
+    """
+    return _column(net.sgen, "current_angle_degree") if "current_angle_degree" in net.sgen.columns else None
 
 
 def _named_sgens(texts):
@@ -405,17 +442,24 @@ def _add_ward_sc_z(net, ppc):
 
 
 def _add_sgen_sc_z(net, ppc, sgen_missing):
+    """
+    The admittances to earth of the asynchronous sgens. Returns the positive-sequence impedance in ohm of each row of
+    net.sgen, infinite where it has none: "The positive-sequence shunt impedance ZPF is assumed to be infinite." (full
+    size converters, IEC 60909-0:2016, 6.9).
+    """
+    z1_ohm = np.full(len(net.sgen), np.inf, dtype=np.complex128)
     # implement wind power station unit
     # implement doubly fed asynchronous generator
     # todo: what is this "_is_elements_final" thing?
     # sgen_wd = net.sgen.loc[net._is_elements_final["sgen"] & (net.sgen.generator_type=="async_doubly_fed")]
     # in the minimum case "Contributions of wind power stations units shall be neglected." (IEC 60909-0:2016, 7.1.2)
     if net._options["case"] == "min" or len(net.sgen) == 0 or "generator_type" not in net.sgen.columns:
-        return
+        return z1_ohm
 
-    # one whose data are missing is left out (_missing_sgen_data)
-    complete = sgen_missing == ""
-    sgen_wd = net.sgen.loc[complete & net.sgen.in_service & (net.sgen.generator_type=="async_doubly_fed")]
+    # one whose data are missing (_missing_sgen_data) or not allowed (_left_out) is left out
+    complete = (sgen_missing == "") & ~net._options["left_out"]["sgen"]
+    doubly_fed = complete & net.sgen.in_service & (net.sgen.generator_type=="async_doubly_fed")
+    sgen_wd = net.sgen.loc[doubly_fed]
     if len(sgen_wd) > 0:
         sgen_buses = sgen_wd.bus.values
         sgen_buses_ppc = net["_pd2ppc_lookups"]["bus"][sgen_buses]
@@ -427,6 +471,7 @@ def _add_sgen_sc_z(net, ppc, sgen_missing):
         kappa, max_ik_ka, rx = (_column(sgen_wd, column) for column in ("kappa", "max_ik_ka", "rx"))
         z_wd_ohm = np.sqrt(2) * kappa * net.bus.loc[sgen_buses, "vn_kv"].values / (np.sqrt(3) * max_ik_ka)
         z_wd_complex_ohm = (rx + 1j) * z_wd_ohm / (np.sqrt(1+rx**2))
+        z1_ohm[doubly_fed.values] = z_wd_complex_ohm
         z_wd_complex_pu = z_wd_complex_ohm / base_z_ohm
         y_wd_pu = 1 / z_wd_complex_pu
 
@@ -442,7 +487,8 @@ def _add_sgen_sc_z(net, ppc, sgen_missing):
         ppc['bus'][bus_idx, GS_WD] = sgen_gs
         ppc['bus'][bus_idx, BS_WD] = sgen_bs
 
-    sgen_g = net.sgen.loc[complete & net.sgen.in_service & (net.sgen.generator_type=="async")]
+    asynchronous = complete & net.sgen.in_service & (net.sgen.generator_type=="async")
+    sgen_g = net.sgen.loc[asynchronous]
     if len(sgen_g) > 0:
         sgen_buses = sgen_g.bus.values
         sgen_buses_ppc = net["_pd2ppc_lookups"]["bus"][sgen_buses]
@@ -453,6 +499,7 @@ def _add_sgen_sc_z(net, ppc, sgen_missing):
         sn_mva, lrc_pu, rx = (_column(sgen_g, column) for column in ("sn_mva", "lrc_pu", "rx"))
         z_g_ohm = 1 / lrc_pu * np.square(vn_net) / sn_mva
         z_g_complex_ohm = (rx + 1j) * z_g_ohm / (np.sqrt(1 + np.square(rx)))
+        z1_ohm[asynchronous.values] = z_g_complex_ohm
         z_g_complex_pu = z_g_complex_ohm / base_z_ohm
         y_g_pu = 1 / z_g_complex_pu
 
@@ -461,6 +508,60 @@ def _add_sgen_sc_z(net, ppc, sgen_missing):
         ppc['bus'][bus_idx, BS] += sgen_bs
         _keep_sc_admittance(ppc, "sgen", sgen_g.index, y_g_pu)
         _add_admittance_at_fc(ppc, sgen_buses_ppc, y_g_pu)
+    return z1_ohm
+
+
+def _add_sgen_negative_sequence(net, ppc, sgen_missing, z1_ohm):
+    """
+    In an unbalanced fault, what the Z(2) of the sgens (r2_ohm + j x2_ohm, in ohm at their bus) changes at each bus, Y(2)
+    less the Y(1) of z1_ohm (_add_sgen_sc_z), into GS_SGEN2 and BS_SGEN2; and for each row of net.sgen a text, "" where
+    there is nothing to say: which data of the fault are missing and what is taken instead.
+
+    "In case of unbalanced short circuits the negative-sequence impedances Z(2)PF depend on the design and control
+    strategies, the values are given by the manufacturer." (full size converters, IEC 60909-0:2016, 6.9); "In case of
+    unbalanced short-circuits, Z(2)WD depends on the design and control strategies" (doubly fed units, 6.8.3). A value
+    missing is that of the positive sequence: "If Z(2) is not known for the calculation of the initial symmetrical
+    short-circuit current, it is allowed to take Z(2) = Z(1)." (7.1.1), infinite for a converter. For units with
+    asynchronous generator that is the standard's own value, "Z(2)WA/ZWA = 1 can be used" (6.8.2), and not noted. Zero
+    and infinite values are taken as given; a unit with a negative one is not here (_left_out).
+
+    Interpretation: a converter with one of r2_ohm and x2_ohm has the other infinite, and so its Z(2).
+    """
+    notes = np.full(len(net.sgen), "", dtype=object)
+    ppc["bus"][:, [GS_SGEN2, BS_SGEN2]] = 0.
+    complete = net._is_elements_final["sgen"] & (sgen_missing == "")
+    if net._options["fault"] == "3ph" or net._options["case"] == "min" or not np.any(complete):
+        return notes
+    has_z1 = np.isfinite(z1_ohm)
+    source = _current_sources(net, complete)
+    r2_ohm, x2_ohm = _column(net.sgen, "r2_ohm"), _column(net.sgen, "x2_ohm")
+    no_r2, no_x2 = np.isnan(r2_ohm), np.isnan(x2_ohm)
+
+    _, missing_k = _source_current_factor(net)
+    kind = net.sgen.generator_type.values if "generator_type" in net.sgen.columns else np.full(len(net.sgen), None)
+    for k in np.flatnonzero(complete & (source | has_z1)):
+        said = []
+        if source[k] and missing_k[k]:
+            said.append("source current with the three-phase k: %s missing" % missing_k[k])
+        missing = ["%s missing" % c for c, no in (("r2_ohm", no_r2[k]), ("x2_ohm", no_x2[k])) if no]
+        if missing and not (kind[k] == "async" and len(missing) == 2):
+            said.append("Z(2) %s: %s" % ("with the positive-sequence value" if has_z1[k] else "infinite, as Z(1)",
+                                         ", ".join(missing)))
+        notes[k] = "; ".join(said)
+
+    rows = np.flatnonzero(complete & (source | has_z1) & ~(no_r2 & no_x2))
+    if len(rows):
+        z1 = z1_ohm[rows]
+        r2 = np.where(no_r2[rows], np.where(has_z1[rows], z1.real, np.inf), r2_ohm[rows])
+        x2 = np.where(no_x2[rows], np.where(has_z1[rows], z1.imag, np.inf), x2_ohm[rows])
+        base_z_ohm = net.bus.loc[net.sgen.bus.values[rows], "vn_kv"].values ** 2
+        y1 = np.zeros(len(rows), dtype=np.complex128)
+        y1[has_z1[rows]] = 1 / (z1 / base_z_ohm)[has_z1[rows]]
+        change = _negative_sequence_admittance(r2, x2, base_z_ohm, 1.) - y1
+        buses, gs, bs = _sum_with_shorted(net["_pd2ppc_lookups"]["bus"][net.sgen.bus.values[rows]], change)
+        ppc["bus"][buses, GS_SGEN2] = gs
+        ppc["bus"][buses, BS_SGEN2] = bs
+    return notes
 
 
 def _power_station_notes(net, unit, why, no_kg):
@@ -495,7 +596,7 @@ def _negative_sequence_of_generators(net, gen, r_gen, x_gen):
     R(2)G and X(2)G of the generators in ohm, without correction factor (IEC 60909-0:2016, 6.6.1, formula (19)), and
     for each row of net.gen a text saying which of the two are missing (a column absent or NaN) and took the
     positive-sequence value, R_G (r_gen) or X''d (x_gen), "" where none and in "3ph". Zero and infinite values are taken
-    as given (_negative_sequence_admittance); a generator with a negative one is not here (_generators_left_out).
+    as given (_negative_sequence_admittance); a generator with a negative one is not here (_left_out).
 
     "If X''q is not known, it is allowed to take X(2)G = X''d." (6.6.1); "If Z(2) is not known for the calculation of
     the initial symmetrical short-circuit current, it is allowed to take Z(2) = Z(1)." (7.1.1)
@@ -519,8 +620,8 @@ def _negative_sequence_of_generators(net, gen, r_gen, x_gen):
 
 def _negative_sequence_admittance(r2_ohm, x2_ohm, base_z_ohm, kg):
     """
-    1 / (kg Z(2)G) per unit, and its limits: 0 where R(2)G or X(2)G is infinite (the generator is open in the negative
-    sequence), SHORTED where both are zero (it holds its bus at no negative-sequence voltage).
+    1 / (kg Z(2)) per unit of a generator, or of an sgen with kg 1, and its limits: 0 where R(2) or X(2) is infinite (it
+    is open in the negative sequence), SHORTED where both are zero (it holds its bus at no negative-sequence voltage).
     """
     with np.errstate(divide="ignore", invalid="ignore"):
         # as Z(1)G is written: the same impedance gives the same admittance to the last digit

@@ -278,7 +278,7 @@ def test_without_sequence_results_the_tables_are_pandapowers():
     plain = net.res_bus_sc.copy()
 
     calc_sc(net, fault="1ph", branch_results=True, sequence_results=True)
-    assert list(net.res_sgen_sc.columns) == []
+    assert list(net.res_sgen_sc.columns) == ["note"]
     pd.testing.assert_frame_equal(net.res_bus_sc[plain.columns], plain)
     for table in SOURCE_TABLES:
         assert list(net["res_%s_sc" % table].columns) == SOURCE_COLUMNS + (["note"] if table == "gen" else [])

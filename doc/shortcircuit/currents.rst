@@ -22,8 +22,9 @@ please refer to the mentioned normative document or secondary literature:
 Note: `pandapower` currently implements three-phase (fault="3ph"), two-phase (fault="2ph", phases b and c),
 single-phase (Line-to-Ground, fault="1ph", phase a) and two-phase-to-ground (fault="2ph-e", phases b and c) faults.
 The unbalanced faults are solved by symmetrical components. The negative-sequence network is the positive-sequence one
-with each generator's own negative-sequence impedance ("r2_ohm" and "x2_ohm" of `gen`), where it is given; every other
-element has the same impedance in both (IEC 60909-0:2016, 6.1, 6.6.1 and 7.1.1). Where the zero
+with the own negative-sequence impedance of each generator and static generator ("r2_ohm" and "x2_ohm" of `gen` and
+`sgen`), where it is given; every other element has the same impedance in both (IEC 60909-0:2016, 6.1, 6.6.1, 6.8.3, 6.9
+and 7.1.1). Where the zero
 sequence has no path to earth, a two-phase-to-ground fault is solved as a two-phase fault. The two-phase-to-ground
 fault takes no fault impedance, pre-fault voltage, ip or ith. With "sequence_results=True", the
 results give at each fault bus the current into the fault per phase and per sequence, with angles referred to the

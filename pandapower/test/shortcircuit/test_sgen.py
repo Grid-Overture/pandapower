@@ -159,14 +159,10 @@ def test_max_1ph_branch_small_sgen():
     i_bus_with_sgen = net.res_bus_sc.copy()
     i_line_with_gen = net.res_line_sc.copy()
 
-    # Without generator
-    net = three_bus_example()
-    net.sgen.in_service = False
-    calc_sc(net, case="max", fault='1ph', branch_results=True)
-    i_bus_without_sgen = net.res_bus_sc.copy()
-
-    # Check coherence between bus result and branch results
-    assert np.isclose(i_line_with_gen.ikss_ka.at[0], i_bus_without_sgen.ikss_ka.at[1], atol=1e-4)
+    # Check coherence between bus result and branch results: for the fault at bus 1 the line carries what the sgen does
+    # not feed of it
+    i_sgen = 1.2 * 2. / (np.sqrt(3) * 110.)
+    assert np.isclose(i_line_with_gen.ikss_ka.at[0], i_bus_with_sgen.ikss_ka.at[1] - i_sgen, atol=1e-4)
     assert np.isclose(i_line_with_gen.ikss_ka.at[1], i_bus_with_sgen.ikss_ka.at[2], atol=1e-4)
 
 
@@ -179,18 +175,11 @@ def test_max_1ph_branch_big_sgen():
     i_bus_with_sgen = net.res_bus_sc.copy()
     i_line_with_gen = net.res_line_sc.copy()
 
-    # Without generator
-    net = big_sgen_three_bus_example()
-    net.sgen.in_service = False
-    calc_sc(net, case="max", fault='1ph', branch_results=True)
-    i_bus_without_sgen = net.res_bus_sc.copy()
-
-    # Isolate sgen contribution
-    i_bus_only_sgen = i_bus_with_sgen - i_bus_without_sgen
-
     # Check coherence between bus result and branch results
-    # Since here sgen ikss_ka > ext_grid ikss_ka
-    assert np.isclose(i_line_with_gen.ikss_ka.at[0], i_bus_only_sgen.ikss_ka.at[0], atol=1e-4)
+    # Since here sgen ikss_ka > ext_grid ikss_ka: the line carries most in the fault at bus 0, the whole sgen current
+    i_sgen = 1.2 * 200. / (np.sqrt(3) * 110.)
+    assert i_sgen > i_bus_with_sgen.ikss_ka.at[1] - i_sgen
+    assert np.isclose(i_line_with_gen.ikss_ka.at[0], i_sgen, atol=1e-4)
     assert np.isclose(i_line_with_gen.ikss_ka.at[1], i_bus_with_sgen.ikss_ka.at[2], atol=1e-4)
 
 
@@ -768,18 +757,16 @@ def test_a_missing_sgen_datum_no_fault_needs_changes_nothing(generator_type, col
     assert not [r for r in caplog.records if "sgen" in r.getMessage()]
 
 
-@pytest.mark.parametrize("fault", ["3ph", "2ph", "1ph"])
+@pytest.mark.parametrize("fault", ["3ph", "2ph", "1ph", "2ph-e"])
 def test_a_missing_current_angle_of_an_sgen(fault):
-    """Only the three-phase fault reads current_angle_degree."""
+    """Every fault reads current_angle_degree where the column exists."""
     net, without_angle = two_parts((2, "current_source")), two_parts((2, "current_source"))
     net.sgen["current_angle_degree"] = np.nan
     calc_sc(net, fault=fault, sequence_results=True)
     calc_sc(without_angle, fault=fault, sequence_results=True)
-    if fault == "3ph":
-        assert (net.res_bus_sc.note.loc[[0, 1, 2]] == said("current_angle_degree", np.nan)).all()
-        assert net.res_bus_sc.ikss_ka.loc[[0, 1, 2]].isna().all()
+    assert (net.res_bus_sc.note.loc[[0, 1, 2]] == said("current_angle_degree", np.nan)).all()
+    assert net.res_bus_sc.ikss_ka.loc[[0, 1, 2]].isna().all()
     pd.testing.assert_frame_equal(net.res_bus_sc.loc[[3, 4]], without_angle.res_bus_sc.loc[[3, 4]], rtol=1e-9)
-    assert fault == "3ph" or np.allclose(net.res_bus_sc.ikss_ka, without_angle.res_bus_sc.ikss_ka, rtol=1e-9, atol=0)
 
 
 @pytest.mark.parametrize("case", ["max", "min"])

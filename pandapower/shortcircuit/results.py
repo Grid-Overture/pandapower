@@ -10,7 +10,7 @@ from pandapower.pypower.idx_brch_sc import IKSS_F, IKSS_T, IP_F, IP_T, ITH_F, IT
     VKSS_MAGN_F, VKSS_MAGN_T, VKSS_ANGLE_F, VKSS_ANGLE_T, IKSS_ANGLE_F, IKSS_ANGLE_T
 from pandapower.pypower.idx_bus_sc import IKSS1, IP, ITH, IKSS2, R_EQUIV_OHM, X_EQUIV_OHM, SKSS, IKSS_SEQ0, \
     PHI_IKSS_SEQ0_DEGREE, IKSS_SEQ1, PHI_IKSS_SEQ1_DEGREE, IKSS_SEQ2, PHI_IKSS_SEQ2_DEGREE, SC_NOTE, R_EQUIV, \
-    X_EQUIV, EARTH_PATH, KAPPA, RX_KAPPA, X_KAPPA, IB, IK, R_EQUIV2, X_EQUIV2
+    X_EQUIV, EARTH_PATH, KAPPA, RX_KAPPA, X_KAPPA, IB, IK, R_EQUIV2, X_EQUIV2, SOURCE_RISE
 from pandapower.pypower.idx_bus import BUS_TYPE, BASE_KV, NONE
 from pandapower.results_branch import _copy_switch_results_from_branches
 from pandapower.results import BRANCH_RESULTS_KEYS
@@ -211,7 +211,8 @@ def _get_bus_sequence_results(net, ppc, ppc_0, ppc_index):
         net.res_bus_sc["ikss%s_ka" % name] = bus[:, magnitude]
         net.res_bus_sc["ikss%s_degree" % name] = bus[:, angle]
     to_earth = net._options["fault"] in ("1ph", "2ph-e")
-    net.res_bus_sc["ike_ka"] = 3 * bus[:, IKSS_SEQ0] if to_earth else np.nan
+    # with the current sources: IEC 60909-0:2016, formulas (53) and (55)
+    net.res_bus_sc["ike_ka"] = 3 * bus[:, IKSS_SEQ0] * (1 + bus[:, SOURCE_RISE]) if to_earth else np.nan
     if net._options["fault"] != "3ph":
         base_z = bus[:, BASE_KV] ** 2 / ppc["baseMVA"]
         for name, column in (("rk2_ohm", R_EQUIV2), ("xk2_ohm", X_EQUIV2)):
@@ -286,7 +287,8 @@ def _get_source_sequence_results(net, ppc, ppc_0, bus):
 
     res_gen_sc.note tells the generators corrected as an equivalent generator, and those whose marked transformer
     forms no power station unit with them (ppc_conversion._power_station_notes), and in the unbalanced faults those
-    that take a positive-sequence value for their Z(2) (ppc_conversion._negative_sequence_of_generators).
+    that take a positive-sequence value for their Z(2) (ppc_conversion._negative_sequence_of_generators). res_sgen_sc
+    has the note alone (ppc_conversion._add_sgen_negative_sequence).
 
     NaN where the source is out of service or not a source of the case (a motor in case "min"), its bus is not
     faulted, or the fault there is not computed.
@@ -337,7 +339,8 @@ def _get_source_sequence_results(net, ppc, ppc_0, bus):
         currents = [np.where(computed, i, np.nan) for i in currents]
         net[res] = pd.concat([net[res], pd.DataFrame(_sequence_columns(None, currents), index=element.index)],
                              axis=1)
-    net.res_gen_sc["note"] = ppc.get("gen_notes", np.full(len(net.gen), "", dtype=object))
+    for table in ("gen", "sgen"):
+        net["res_%s_sc" % table]["note"] = ppc.get("%s_notes" % table, np.full(len(net[table]), "", dtype=object))
 
 
 def _get_line_results(net, ppc):

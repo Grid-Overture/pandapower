@@ -1338,9 +1338,10 @@ def _select_is_elements_numba(
             # if element_table has both bus and bus_dc e.g. "vsc":
             is_elements[element_table] = is_elements.get(element_table, True) & element_in_service
 
-    if net["_options"]["mode"] == "sc" and "gen_left_out" in net["_options"]:
-        # generators whose data the short circuit does not allow (ppc_conversion._generators_left_out)
-        is_elements["gen"] = is_elements["gen"] & ~net["_options"]["gen_left_out"]
+    if net["_options"]["mode"] == "sc" and "left_out" in net["_options"]:
+        # gen and sgen whose data the short circuit does not allow (ppc_conversion._left_out)
+        for element_table, left_out in net["_options"]["left_out"].items():
+            is_elements[element_table] = is_elements[element_table] & ~left_out
 
     if len(net.vsc) > 0 and "aux" in net["_pd2ppc_lookups"] and "vsc" in net["_pd2ppc_lookups"]["aux"]:
         # reasoning: it can be that there are isolated DC buses. But they are only discovered
