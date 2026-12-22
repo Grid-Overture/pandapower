@@ -1227,5 +1227,109 @@ def test_a_switch_whose_buses_are_one_is_not_computed_and_named(branches, caplog
         "current is not separable)"]
 
 
+# each switch of switches_at_every_end on a line or transformer: (result table, its element, the column of its end)
+SWITCH_ENDS = {
+    0: ("res_trafo_sc", 0, "ikss_hv_ka"), 1: ("res_trafo_sc", 0, "ikss_lv_ka"),
+    2: ("res_line_sc", 0, "ikss_from_ka"), 3: ("res_line_sc", 0, "ikss_to_ka"),
+    4: ("res_line_sc", 1, "ikss_from_ka"),
+    6: ("res_trafo3w_sc", 0, "ikss_hv_ka"), 7: ("res_trafo3w_sc", 0, "ikss_mv_ka"),
+    8: ("res_trafo3w_sc", 0, "ikss_lv_ka"),
+}
+OPEN_SWITCHES = [5, 9]
+FUSED_SWITCH = 10
+
+
+def switches_at_every_end():
+    """
+    A 110 kV grid with a 110/20 kV and a 110/30/10 kV transformer and two parallel 20 kV lines, a switch at every end
+    of each (SWITCH_ENDS), the second line's open at its far end; at the lines' far bus, an open, a fused and a
+    z_ohm bus-bus switch.
+    """
+    net = create_empty_network()
+    hv, lv, far, mv3, lv3 = (create_bus(net, vn_kv) for vn_kv in (110, 20, 20, 30, 10))
+    create_ext_grid(net, hv, s_sc_max_mva=1000, s_sc_min_mva=800, rx_max=0.1, rx_min=0.1, x0x_max=1, x0x_min=1,
+                    r0x0_max=0.1, r0x0_min=0.1)
+    trafo = create_transformer_from_parameters(net, hv, lv, 40, 110, 20, 0.3, 12, 0, 0, vector_group="YNyn",
+                                               vk0_percent=12, vkr0_percent=0.3, mag0_percent=100, mag0_rx=0,
+                                               si0_hv_partial=0.9)
+    lines = [create_line_from_parameters(net, lv, far, length_km=10, r_ohm_per_km=0.1, x_ohm_per_km=0.3,
+                                         c_nf_per_km=250, max_i_ka=1, r0_ohm_per_km=0.3, x0_ohm_per_km=0.9,
+                                         c0_nf_per_km=200, endtemp_degree=80) for _ in range(2)]
+    trafo3w = create_transformer3w_from_parameters(
+        net, hv, mv3, lv3, 110, 30, 10, 60, 40, 20, 10, 11, 12, 0.3, 0.3, 0.3, 0, 0, vector_group="YNynyn",
+        vk0_hv_percent=10, vk0_mv_percent=11, vk0_lv_percent=12, vkr0_hv_percent=0.3, vkr0_mv_percent=0.3,
+        vkr0_lv_percent=0.3)
+    for bus in (hv, lv):
+        create_switch(net, bus, trafo, "t")
+    for line, closed in zip(lines, (True, False)):
+        create_switch(net, lv, line, "l")
+        create_switch(net, far, line, "l", closed=closed)
+    for bus in (hv, mv3, lv3):
+        create_switch(net, bus, trafo3w, "t3")
+    create_switch(net, far, create_bus(net, 20), "b", closed=False)
+    create_switch(net, far, create_bus(net, 20), "b")
+    create_switch(net, far, create_bus(net, 20), "b", z_ohm=0.1)
+    return net
+
+
+def assert_each_switch_has_its_own_end(net):
+    found = net.res_switch_sc.ikss_ka
+    for switch, (table, element, column) in SWITCH_ENDS.items():
+        np.testing.assert_allclose(found.loc[switch], net[table][column].loc[element], rtol=1e-9, atol=1e-9)
+        assert found.loc[switch].max() > 0 or switch == 4  # the open line carries its charging alone, if any
+    assert np.all(net.res_switch_sc.loc[OPEN_SWITCHES] == 0)
+    assert net.res_switch_sc.loc[FUSED_SWITCH].isna().all().all()
+
+
+@pytest.mark.parametrize("case", ("max", "min"))
+@pytest.mark.parametrize("fault", ("3ph", "2ph", "1ph"))
+def test_each_switch_gives_the_current_at_its_own_end_with_and_without_branches(fault, case):
+    """Every column of res_switch_sc, and ikss_ka that of the switch's end in its element's own table."""
+    every, chosen = switches_at_every_end(), switches_at_every_end()
+    supplied = every.bus.index.drop(every.switch.element.at[9])  # the bus behind the open bus-bus switch has no fault
+    options = dict(bus=supplied, fault=fault, case=case, branch_results=True, return_all_currents=True)
+    if fault != "2ph":
+        options.update(ip=True, ith=True)
+    calc_sc(every, **options)
+    calc_sc(chosen, branches={table: list(every[table].index) for table in ("line", "trafo", "trafo3w", "switch")},
+            **options)
+    assert_each_switch_has_its_own_end(every)
+    assert_each_switch_has_its_own_end(chosen)
+    pd.testing.assert_frame_equal(chosen.res_switch_sc, every.res_switch_sc, rtol=1e-9, atol=1e-9)
+
+    # some switches alone, in another order and without their elements
+    some = switches_at_every_end()
+    calc_sc(some, branches={"switch": [8, 1, 5, 3]}, **options)
+    assert list(some.res_switch_sc.index.unique("switch")) == [8, 1, 5, 3]
+    pd.testing.assert_frame_equal(some.res_switch_sc, every.res_switch_sc.loc[some.res_switch_sc.index], rtol=1e-9,
+                                  atol=1e-9)
+
+
+@pytest.mark.parametrize("case, hv_ka, lv_ka", (("max", 1.4354, 7.8946), ("min", 1.2357, 6.7963)))
+@pytest.mark.parametrize("branches", (None, {"switch": [0, 1]}))
+def test_a_trafo_switch_does_not_give_the_other_windings_current(branches, case, hv_ka, lv_ka):
+    net, alone = switches_at_every_end(), switches_at_every_end()
+    calc_sc(net, case=case, branch_results=True, return_all_currents=True, branches=branches)
+    calc_sc(alone, bus=1, case=case, branch_results=True)
+    found = net.res_switch_sc.ikss_ka.loc[[(0, 1), (1, 1)]].values
+    np.testing.assert_allclose(found, [hv_ka, lv_ka], atol=5e-5)
+    np.testing.assert_allclose(found, alone.res_switch_sc.ikss_ka.loc[[0, 1]].values, rtol=1e-9)
+
+
+@pytest.mark.parametrize("case", ("max", "min"))
+@pytest.mark.parametrize("chosen", (False, True))
+def test_a_line_switch_gives_its_own_end_where_the_line_charges(chosen, case):
+    """use_pre_fault_voltage keeps the lines' capacitance: the two ends of a line carry different currents."""
+    net = switches_at_every_end()
+    runpp(net)
+    branches = {table: list(net[table].index) for table in ("line", "trafo", "trafo3w", "switch")} if chosen else None
+    calc_sc(net, case=case, use_pre_fault_voltage=True, branch_results=True, return_all_currents=True,
+            branches=branches)
+    line = net.res_line_sc.loc[(0, 2)]
+    assert abs(line.ikss_from_ka - line.ikss_to_ka) > 1e-3
+    assert net.res_switch_sc.ikss_ka.at[(4, 2)] > 1e-3  # the charging of the line open at its far end
+    assert_each_switch_has_its_own_end(net)
+
+
 if __name__ == '__main__':
     pytest.main([__file__, "-xs"])
