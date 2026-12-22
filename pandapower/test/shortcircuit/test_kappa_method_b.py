@@ -15,7 +15,8 @@ import numpy as np
 import pytest
 
 from pandapower.create import create_empty_network, create_bus, create_ext_grid, create_gen, create_motor, \
-    create_sgen, create_line_from_parameters, create_transformer_from_parameters
+    create_sgen, create_load, create_ward, create_line_from_parameters, create_transformer_from_parameters
+from pandapower.run import runpp
 from pandapower.shortcircuit import kappa as kappa_module
 from pandapower.shortcircuit.calc_sc import calc_sc
 from pandapower.shortcircuit.kappa import _fault_branches, _is_resistive, nxgraph_from_ppc
@@ -125,6 +126,50 @@ def test_radial_network_has_no_factor():
     for bus in range(3):
         line(net, bus, bus + 1, 1., 1.)
     assert not factor(net).any()
+
+
+@pytest.mark.parametrize("sn_mva", (1., 34.))
+@pytest.mark.parametrize("bus", (0, 1, 2))
+@pytest.mark.parametrize("elements", [("load",), ("sgen",), ("load", "sgen"), ("load", "load")])
+def test_power_before_the_fault_feeds_nothing(elements, bus, sn_mva):
+    # a radial network whose loads and sgens are admittances to earth (use_pre_fault_voltage)
+    net = network(3, sn_mva)
+    grid(net, 0, 500., 0.1)
+    line(net, 0, 1, 0.1, 1.)
+    line(net, 1, 2, 0.1, 1.)
+    for element in elements:
+        if element == "load":
+            create_load(net, bus, 2., 0.6)
+        else:
+            create_sgen(net, bus, 1., 0.2, sn_mva=2., k=1.2, kappa=1.3)
+    runpp(net)
+    for faulted in net.bus.index:
+        ip = []
+        for topology in ("radial", "auto"):
+            calc_sc(net, bus=faulted, ip=True, kappa_method="B", topology=topology, use_pre_fault_voltage=True)
+            ip.append(net.res_bus_sc.ip_ka.at[faulted])
+        assert np.isclose(ip[1], ip[0], rtol=1e-12, atol=0)
+
+
+def test_a_load_leaves_the_sources_of_its_bus():
+    # bus 1 is fed over a line of R/X 1 and by a motor, with a load at the same bus
+    net = network(2)
+    grid(net, 0, 500., 0.1)
+    line(net, 0, 1, 1., 1.)
+    create_motor(net, 1, pn_mech_mw=5., cos_phi=0.88, cos_phi_n=0.88, efficiency_n_percent=97.5, vn_kv=10., rx=0.1,
+                 lrc_pu=5.)
+    create_load(net, 1, 2., 0.6)
+    runpp(net)
+    assert factor(net, use_pre_fault_voltage=True)[1]
+
+
+def test_a_ward_is_a_source():
+    # the network equivalent it is, as in the breaking current (breaking.py)
+    net = network(2)
+    grid(net, 0, 500., 0.1)
+    line(net, 0, 1, 1., 1.)
+    create_ward(net, 1, 0., 0., pz_mw=2., qz_mvar=-20.)
+    assert factor(net)[1]
 
 
 def test_a_mesh_beyond_the_fault_carries_nothing():

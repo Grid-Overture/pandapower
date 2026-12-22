@@ -85,7 +85,8 @@ The factor 1.15 is not always applied. IEC 60909-0:2016, 8.1.2 b): "As long as R
 branches which carry a short-circuit current, it is not necessary to use the factor 1,15." With ``topology="meshed"``
 it is applied at every bus. With ``topology="auto"`` it is applied at a bus fed over more than one branch, one of them at least
 with :math:`R/X \geq 0.3`. A branch is everything in series between two nodes where the current of the fault divides, the
-faulted bus being one of them; the elements to earth of a bus count as one impedance, and the three windings of a
+faulted bus being one of them; the sources of a bus count as one impedance (a ``ward`` or ``xward`` is one, the loads and
+``sgen`` power of ``use_pre_fault_voltage=True`` are not), and the three windings of a
 ``trafo3w`` by pairs. Without the factor, :math:`\kappa` is the formula of radial networks, with no limit.
 
 A product at the limit of 2.0 is a direct current that does not decay: :math:`I_{th}` has there m = 2.

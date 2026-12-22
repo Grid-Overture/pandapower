@@ -71,4 +71,9 @@ X_KAPPA = start + 42
 # the factor n of the thermal equivalent short-circuit current (IEC 60909-0:2016, annex A), of I''k / Ik
 N = start + 43
 
-bus_cols_sc = 44
+# the part of GS, BS that is the power before the fault of the loads and sgen (use_pre_fault_voltage), which feeds no
+# fault
+GS_L = start + 44
+BS_L = start + 45
+
+bus_cols_sc = 46

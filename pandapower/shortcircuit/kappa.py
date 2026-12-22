@@ -16,7 +16,7 @@ from pandapower.pypower.idx_brch_sc import SERIES_CAPACITOR
 from pandapower.pypower.idx_bus import BUS_I, GS, BS, BASE_KV
 
 from pandapower.pypower.idx_bus_sc import KAPPA, RX_KAPPA, X_KAPPA, R_EQUIV, X_EQUIV, GS_P, BS_P, GS_C, BS_C, \
-    K_SG, GS_GEN, BS_GEN, GS_IN, BS_IN, GS_P_IN, BS_P_IN
+    K_SG, GS_GEN, BS_GEN, GS_IN, BS_IN, GS_P_IN, BS_P_IN, GS_L, BS_L
 from pandapower.build_bus import _admittance_at_fc, _is_low_voltage
 from pandapower.shortcircuit.impedance import _calc_ybus, _calc_zbus, _calc_rx
 
@@ -157,7 +157,7 @@ def _fault_branches(mg, graph, bus, stars):
       IEC TR 60909-4:2021, Table 22, note b: "the cable L6 is connected in series with the asynchronous motors and
       forms a common branch [...] In the case of a short circuit in 7, L6 represents a branch and the factor 1,15
       shall be used."
-    - The sources of a bus are one impedance to earth, as the motors at the end of L6 are.
+    - The sources of a bus (nxgraph_from_ppc) are one impedance to earth, as the motors at the end of L6 are.
     - The star point of a trafo3w is no node of the network: where its three legs carry current, the branches through
       it are its windings by pairs, and not each leg, whose R/X is no equipment's (its X can be 0 or negative).
     """
@@ -193,8 +193,10 @@ def _star_points(net):
 def nxgraph_from_ppc(net, ppc):
     """
     The network of the ppc as a multigraph, with the impedance z of each edge in pu: its branches in service, each
-    parallel one an edge, and from each bus with elements to earth, whatever they are, one to the node "earth" with
-    their sum. A generator is there with the fictitious resistance R_Gf (IEC 60909-0:2016, 8.1.1).
+    parallel one an edge, and from each bus with sources one to the node "earth" with their sum: generators, with the
+    fictitious resistance R_Gf (IEC 60909-0:2016, 8.1.1), external grids, motors, asynchronous sgens, and the wards and
+    xwards, the network equivalents they are. The power before the fault of the loads and sgens
+    (use_pre_fault_voltage) feeds no fault: it is in Zk, but it is no branch to earth.
     """
     bus, branch = ppc["bus"], ppc["branch"]
     mg = nx.MultiGraph()
@@ -205,7 +207,7 @@ def nxgraph_from_ppc(net, ppc):
     z_branch = branch[in_service, BR_R].real + 1j * branch[in_service, BR_X].real
     mg.add_edges_from((f, t, {"z": z}) for (f, t), z in zip(ends, z_branch.tolist()))
 
-    y = bus[:, GS] + 1j * bus[:, BS]
+    y = bus[:, GS] - bus[:, GS_L] + 1j * (bus[:, BS] - bus[:, BS_L])
     # GS_P marks the generator buses; K_G is NaN where a generator's data do not give it
     gen = np.flatnonzero(~np.isnan(bus[:, GS_P]))
     y[gen] += bus[gen, GS_P] + 1j * bus[gen, BS_P] - _generator_admittance(bus[gen])
