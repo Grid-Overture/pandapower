@@ -260,8 +260,6 @@ def test_iec_60909_4_3ph_small_with_gen():
     calc_sc(net, fault="3ph", case="max", ip=True, tk_s=0.1, kappa_method="C")
     ikss_pf = [40.4754, 29.8334, 16.1684, 30.3573]
     ip_pf = [100.1164, 76.1134, 37.3576, 76.2689]
-    ib_pf = [40.4754, 29.7337, 15.9593, 30.2245]
-    kappa_pf = [1.7490, 1.8040, 1.6338, 1.7765]
 
     assert np.allclose(net.res_bus_sc.ikss_ka.values[:4], np.array(ikss_pf), atol=1e-3)
     assert np.allclose(net.res_bus_sc.ip_ka.values[:4], np.array(ip_pf), atol=1e-3)
@@ -281,8 +279,6 @@ def test_iec_60909_4_3ph_small_gen_only():
     calc_sc(net, fault="3ph", case="max", ip=True, ith=True, tk_s=0.1, kappa_method="C")
     ikss_pf = [1.9755, 39.5042]
     ip_pf = [5.2316, 104.1085]
-    ib_pf = [1.6071, 27.3470]
-    kappa = [1.8726, 1.8635]
 
     assert np.allclose(net.res_bus_sc.ikss_ka[:2].values, np.array(ikss_pf), atol=1e-3)
     assert np.allclose(net.res_bus_sc.ip_ka[:2].values, np.array(ip_pf), atol=1e-3)
@@ -294,7 +290,6 @@ def test_iec_60909_4_3ph_2gen():
     calc_sc(net, fault="3ph", case="max", ip=True, tk_s=0.1, kappa_method="C")
     ikss_pf = [4.2821, 4.4280, 39.1090, 57.8129]
     ip_pf = [11.1157, 11.6306, 102.7821, 151.5569]
-    ib_pf = [3.6605, 3.7571, 28.3801, 45.3742]
 
     assert np.allclose(net.res_bus_sc.ikss_ka[:4].values, np.array(ikss_pf), atol=1e-3)
     # TODO: Check this
@@ -330,16 +325,29 @@ def test_iec_60909_4_3ph():
     net = iec_60909_4()
     calc_sc(net, fault="3ph", case="max", ip=True, tk_s=0.1, kappa_method="C")
 
+    # busbars 1 to 8: IEC TR 60909-4:2021, Table 22, I''k
     ikss = [40.6447, 31.7831, 19.6730, 16.2277, 33.1894, 37.5629, 25.5895, 13.5778, 52.4438, 80.5720]
-    # Ip for kappa B
-    ip_pf = [100.5766, 80.8249, 45.8249, 36.8041, 83.6266, 99.1910, 51.3864, 36.9201, 136.2801, 210.3159]
+    # IEC TR 60909-4:2021, Table 22, ip20: "Calculated with the 20 Hz method (8.1.2 c) of IEC 60909-0:2016)."
     ip_standard_kappa_c = [100.5677, 80.6079, 45.8111, 36.8427, 83.4033, 98.1434, 51.6899, 36.9227]
-    ib = [40.645, 31.570, 19.388, 16.017, 32.795, 34.028, 23.212, 13.578, 42.3867, 68.4172]
+    # Ib: test_breaking_current.py::test_iec_60909_4, against IEC TR 60909-4:2021, Table 22
     skss = [26751.51, 6055.49, 3748.20, 3091.78, 6323.43, 650.61, 443.22, 705.52, 1816.71, 1395.55]
 
     assert np.allclose(net.res_bus_sc.ikss_ka.values[:10], np.array(ikss), atol=1e-3)
     assert np.allclose(net.res_bus_sc.ip_ka.values[:8], np.array(ip_standard_kappa_c), atol=1e-3)
     assert np.allclose(net.res_bus_sc.skss_mw.values[:10], np.array(skss), atol=1e-2)
+
+
+def test_iec_60909_4_3ph_ip_method_b():
+    net = iec_60909_4()
+    calc_sc(net, fault="3ph", case="max", ip=True, kappa_method="B")
+
+    # IEC TR 60909-4:2021, Table 22, ip50 at busbars 1 to 8: "Calculated without the factor 1,15 (see 8.1.2 b) of
+    # IEC 60909-0:2016), the cable L6 is connected in series with the asynchronous motors and forms a common branch,
+    # the overhead lines have a ratio of R/X ≈ 0,3."
+    ip50 = [100.5766, 80.5120, 45.8249, 36.8041, 83.6265, 99.1910, 51.3864, 36.9201]
+
+    # "If there are deviations, they should be smaller than ±0,02 %" (9.3.1)
+    assert np.allclose(net.res_bus_sc.ip_ka.values[:8], np.array(ip50), rtol=2e-4, atol=0)
 
 
 def test_iec_60909_4_3ph_min():
