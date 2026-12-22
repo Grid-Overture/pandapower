@@ -232,30 +232,16 @@ def test_sources_and_branch_ends_take_the_same_z2(case, fault, inverse_y):
             _assert_kirchhoff(net, bus)
 
 
-def end_phasors(net, end, sequence):
-    res = net.res_line_sc
-    return (res["ikss%s_%s_ka" % (sequence, end)] *
-            np.exp(1j * np.deg2rad(res["ikss%s_%s_degree" % (sequence, end)]))).values
-
-
-@pytest.mark.parametrize("inverse_y", (True, False))
-@pytest.mark.parametrize("all_currents", (True, False))
-def test_the_branch_currents_of_pandapower(all_currents, inverse_y):
-    """
-    ikss_ka of the branches: in "2ph" the largest phase current of the sequences, as in "2ph-e"; in "1ph" that of phase
-    a with the zero sequence distributed as the positive one, as pandapower takes it.
-    """
-    for fault in UNBALANCED:
-        net = meshed()
-        calc_sc(net, bus=None if all_currents else 1, fault=fault, inverse_y=inverse_y, sequence_results=True,
-                branch_results=True, return_all_currents=all_currents)
-        for end in ("from", "to"):
-            i0, i1, i2 = (end_phasors(net, end, sequence) for sequence in "012")
-            if fault == "1ph":
-                expected = np.abs(2 * i1 + i2)
-            else:
-                expected = np.max(np.abs([i0 + i1 + i2, i0 + A ** 2 * i1 + A * i2, i0 + A * i1 + A ** 2 * i2]), axis=0)
-            assert np.allclose(net.res_line_sc["ikss_%s_ka" % end], expected, rtol=1e-9, atol=1e-9), (fault, end)
+@pytest.mark.parametrize("fault", ("2ph", "1ph"))
+def test_the_branch_currents_of_pandapower_keep_their_distribution(fault):
+    """ikss_ka of the branches: the fault current spread by the positive-sequence network, whatever Z(2) is."""
+    found = []
+    for net in (meshed(), meshed()):
+        if found:
+            net.gen = net.gen.drop(columns=["r2_ohm", "x2_ohm"])
+        calc_sc(net, bus=1, fault=fault, branch_results=True)
+        found.append((net.res_line_sc[["ikss_from_ka", "ikss_to_ka"]] / net.res_bus_sc.ikss_ka.at[1]).values)
+    assert np.allclose(found[0], found[1], rtol=1e-9, atol=1e-12)
 
 
 def test_the_fault_impedance_is_in_each_sequence():
@@ -284,42 +270,131 @@ def test_ip_and_ith_follow_the_initial_current():
         assert np.allclose(found[0][column] / found[0].ikss_ka, found[1][column] / found[1].ikss_ka, rtol=1e-9, atol=0)
 
 
-# r2_ohm, x2_ohm; those taken (None the positive sequence's), the note, and whether a warning names them
+def one_generator(r2_ohm, x2_ohm, z0=0.02 + 0.1j):
+    net = create_empty_network(sn_mva=7.)
+    create_gen(net, create_bus(net, 10.), p_mw=0., vn_kv=10., sn_mva=50., xdss_pu=0.16, rdss_ohm=0.01, earthed=True,
+               r0_ohm=z0.real, x0_ohm=z0.imag)
+    net.gen["r2_ohm"], net.gen["x2_ohm"] = r2_ohm, x2_ohm
+    return net
+
+
+# r2_ohm, x2_ohm, Z(2)G and the note
 TAKEN = (
-    (0.03, 0.5, (0.03, 0.5), "", False),
-    (0., 0.5, (0., 0.5), "", False),
-    (np.nan, 0.5, (None, 0.5), "r2_ohm missing", False),
-    (0.03, np.nan, (0.03, None), "x2_ohm missing", False),
-    (np.nan, np.nan, (None, None), "r2_ohm missing, x2_ohm missing", False),
-    (-0.1, 0.5, (None, 0.5), "r2_ohm -0.1 not valid", True),
-    (np.inf, 0.5, (None, 0.5), "r2_ohm inf not valid", True),
-    (0.03, 0., (0.03, None), "x2_ohm 0 not valid", True),
-    (0.03, -0.3, (0.03, None), "x2_ohm -0.3 not valid", True),
-    (0.03, np.inf, (0.03, None), "x2_ohm inf not valid", True),
-    (np.nan, -np.inf, (None, None), "r2_ohm missing, x2_ohm -inf not valid", True),
+    (0.03, 0.5, 0.03 + 0.5j, ""),
+    (0., 0.5, 0.5j, ""),
+    (0.03, 0., 0.03, ""),
+    (0., 0., 0., ""),
+    (0.03, np.inf, np.inf, ""),
+    (np.inf, 0.5, np.inf, ""),
+    (np.nan, 0.5, 0.01 + 0.5j, "r2_ohm missing"),
+    (0.03, np.nan, 0.03 + 0.32j, "x2_ohm missing"),
+    (np.nan, np.nan, 0.01 + 0.32j, "r2_ohm missing, x2_ohm missing"),
 )
 
 
-@pytest.mark.parametrize("r2_ohm, x2_ohm, taken, said, warned", TAKEN)
-def test_what_is_taken_and_said(r2_ohm, x2_ohm, taken, said, warned, caplog):
-    net = create_empty_network(sn_mva=7.)
-    create_gen(net, create_bus(net, 10.), p_mw=0., vn_kv=10., sn_mva=50., xdss_pu=0.16, rdss_ohm=0.01)
-    net.gen["r2_ohm"], net.gen["x2_ohm"] = r2_ohm, x2_ohm
+@pytest.mark.parametrize("inverse_y", (True, False))
+@pytest.mark.parametrize("r2_ohm, x2_ohm, z2, said", TAKEN)
+def test_what_is_taken_and_said(r2_ohm, x2_ohm, z2, said, inverse_y, caplog):
+    """Zero and infinite values are taken as given, the infinite one as the limit of (45), (49) and (54)."""
+    z1, z0 = 0.01 + 0.32j, 0.02 + 0.1j
     text = "Z(2) with the positive-sequence value: "
-    with caplog.at_level(logging.WARNING):
-        calc_sc(net, fault="2ph", case="min", sequence_results=True)
-    z2 = complex(*[positive if value is None else value for value, positive in zip(taken, (0.01, 0.32))])
-    assert np.isclose(z2_at(net, 0), z2, rtol=1e-9, atol=0)
-    assert net.res_gen_sc.note.at[0] == (text + said if said else "")
-    warnings = [r.getMessage() for r in caplog.records if text in r.getMessage()]
-    assert len(warnings) == warned
-    if warned:
-        assert "gen 0 (" in warnings[0] and "missing" not in warnings[0]
+    for fault in UNBALANCED:
+        net = one_generator(r2_ohm, x2_ohm)
+        with caplog.at_level(logging.WARNING):
+            calc_sc(net, fault=fault, case="min", sequence_results=True, inverse_y=inverse_y)
+        if np.isinf(z2):
+            assert np.isinf(net.res_bus_sc.rk2_ohm.at[0])
+            expected = 0. if fault != "2ph-e" else abs(A - 1) * 10. / SQRT3 / abs(z1 + z0)
+        else:
+            assert np.isclose(z2_at(net, 0), z2, rtol=1e-9, atol=1e-12)
+            expected = current(fault, 10., z1, z2, z0)
+        assert np.isclose(net.res_bus_sc.ikss_ka.at[0], expected, rtol=1e-9, atol=1e-12), fault
+        assert net.res_gen_sc.note.at[0] == (text + said if said else "")
+        gen, bus = net.res_gen_sc.loc[0], net.res_bus_sc.loc[0]
+        for s in "012":
+            assert np.isclose(gen["ikss%s_ka" % s], bus["ikss%s_ka" % s], rtol=1e-9, atol=1e-12), (fault, s)
+    assert not [r for r in caplog.records if "gen 0" in r.getMessage() or text in r.getMessage()]
+    calc_sc(net, case="min", sequence_results=True)
+    assert net.res_gen_sc.note.at[0] == ""
 
-    caplog.clear()
-    with caplog.at_level(logging.WARNING):
-        calc_sc(net, case="min", sequence_results=True)
-    assert net.res_gen_sc.note.at[0] == "" and not [r for r in caplog.records if text in r.getMessage()]
+
+@pytest.mark.parametrize("inverse_y", (True, False))
+@pytest.mark.parametrize("fault", UNBALANCED)
+@pytest.mark.parametrize("given, near", ((np.inf, 1e9), (0., 1e-9)))
+def test_zero_and_infinite_are_the_limits(given, near, fault, inverse_y):
+    """In a meshed network, one or every generator: the values go to those of a very large and a very small Z(2)G."""
+    for which in ([1], [1, 2, 3], [0, 1, 2, 3]):
+        found = []
+        for value in (given, near):
+            net = meshed()
+            net.ext_grid["in_service"] = which != [0, 1, 2, 3]
+            net.motor["in_service"] = which != [0, 1, 2, 3]
+            net.gen["earthed"], net.gen["r0_ohm"], net.gen["x0_ohm"] = True, 0.1, 0.8
+            net.gen.loc[which, ["r2_ohm", "x2_ohm"]] = value
+            calc_sc(net, fault=fault, inverse_y=inverse_y, sequence_results=True, branch_results=True,
+                    return_all_currents=True)
+            found.append(net)
+        for table, columns in (("res_bus_sc", ["ikss_ka", "ikss0_ka", "ikss1_ka", "ikss2_ka"]),
+                               ("res_gen_sc", ["ikss0_ka", "ikss1_ka", "ikss2_ka"]),
+                               ("res_line_sc", ["ikss2_from_ka", "ikss2_to_ka", "ikss1_from_ka", "vm2_from_pu",
+                                                "vm2_to_pu", "vm1_from_pu", "vm0_from_pu"])):
+            values, limits = (n[table][columns].values.astype(float) for n in found)
+            assert np.isfinite(values).all(), (table, which)
+            assert np.allclose(values, limits, rtol=1e-6, atol=1e-6), (table, which)
+
+
+@pytest.mark.parametrize("fault", ("2ph", "1ph"))
+def test_a_zero_z2_behind_a_fault_impedance(fault):
+    """The generators of no Z(2) at a bus carry its whole I(2), in equal parts, and the others there none."""
+    net = one_generator(0., 0.)
+    for r2_ohm, x2_ohm in ((0., 0.), (0.03, 0.5)):
+        create_gen(net, 0, p_mw=0., vn_kv=10., sn_mva=50., xdss_pu=0.16, rdss_ohm=0.01, r2_ohm=r2_ohm, x2_ohm=x2_ohm)
+    calc_sc(net, fault=fault, case="min", r_fault_ohm=0.2, x_fault_ohm=0.1, sequence_results=True)
+    total = net.res_bus_sc.ikss2_ka.at[0]
+    assert total > 1 and np.isclose(z2_at(net, 0), 0.2 + 0.1j, rtol=1e-9, atol=0)
+    assert np.allclose(net.res_gen_sc.ikss2_ka, [total / 2, total / 2, 0.], rtol=1e-9, atol=1e-9)
+
+
+@pytest.mark.parametrize("network", (meshed, lambda: one_unit([G, G20, G60])), ids=("meshed", "unit"))
+@pytest.mark.parametrize("r2_ohm, x2_ohm, said", ((-0.1, 0.5, "r2_ohm -0.1"), (np.nan, -0.3, "x2_ohm -0.3"),
+                                                  (-0.1, -np.inf, "r2_ohm -0.1, x2_ohm -inf")))
+def test_a_negative_value_leaves_the_generator_out(r2_ohm, x2_ohm, said, network, caplog):
+    """Of the unbalanced faults, as if out of service, with a warning naming it; the three-phase one keeps it."""
+    text = "left out of the calculation, negative "
+    for fault in ("3ph",) + UNBALANCED:
+        found = []
+        for negative in (True, False):
+            net = network()
+            for column in {"r2_ohm", "x2_ohm"} - set(net.gen.columns):
+                net.gen[column] = np.nan
+            if negative:
+                net.gen.loc[1, ["r2_ohm", "x2_ohm"]] = r2_ohm, x2_ohm
+            elif fault != "3ph":
+                net.gen.loc[1, "in_service"] = False
+            caplog.clear()
+            with caplog.at_level(logging.WARNING):
+                calc_sc(net, fault=fault, sequence_results=True, branch_results=True)
+            warnings = [r.getMessage() for r in caplog.records if text in r.getMessage()]
+            assert len(warnings) == (negative and fault != "3ph")
+            if warnings:
+                assert warnings[0] == "gen 1: " + text + said
+                assert net.res_gen_sc.note.at[1] == text + said
+            found.append(net)
+        for table in ("res_bus_sc", "res_gen_sc", "res_line_sc", "res_trafo_sc"):
+            left, right = (n[table].drop(columns="note", errors="ignore") for n in found)
+            pd.testing.assert_frame_equal(left, right, check_exact=True)
+
+
+def test_the_only_source_left_out():
+    """Its zero-sequence data are not asked for either."""
+    for r0_ohm in (0.02, np.nan):
+        for fault in UNBALANCED:
+            net = one_generator(0.03, -0.5)
+            net.gen["r0_ohm"] = r0_ohm
+            calc_sc(net, fault=fault, sequence_results=True)
+            assert np.isnan(net.res_bus_sc.ikss_ka.at[0])
+            assert net.res_bus_sc.note.at[0] == "no source in service"
+            assert net.res_gen_sc.note.at[0] == "left out of the calculation, negative x2_ohm -0.5"
 
 
 def test_the_note_keeps_that_of_the_unit():
@@ -330,18 +405,17 @@ def test_the_note_keeps_that_of_the_unit():
         "; Z(2) with the positive-sequence value: r2_ohm missing, x2_ohm missing").all()
 
 
-def test_invalid_data_change_the_faults_the_generator_feeds_alone():
+@pytest.mark.parametrize("x2_ohm", (-0.4, 0., np.inf))
+def test_a_generator_changes_the_faults_it_feeds_alone(x2_ohm):
     def network(x2_ohm):
         net = create_empty_network(sn_mva=7.)
         for x2 in (0.5, x2_ohm):
-            create_gen(net, create_bus(net, 10.), p_mw=0., vn_kv=10., sn_mva=50., xdss_pu=0.16, rdss_ohm=0.01,
-                       r2_ohm=0.03, x2_ohm=x2)
+            create_gen(net, create_bus(net, 10.), p_mw=0., vn_kv=10., sn_mva=50., xdss_pu=0.16, rdss_ohm=0.01)
+            net.gen.loc[len(net.gen) - 1, ["r2_ohm", "x2_ohm"]] = 0., x2
         calc_sc(net, fault="2ph", case="min")
         return net.res_bus_sc.ikss_ka
 
-    valid, invalid = network(0.4), network(-0.4)
-    assert np.isclose(invalid.at[0], valid.at[0], rtol=1e-12, atol=0)
-    assert np.isclose(invalid.at[1], 10. / abs(0.04 + 0.64j), rtol=1e-9, atol=0)
+    assert np.isclose(network(x2_ohm).at[0], network(0.4).at[0], rtol=1e-12, atol=0)
 
 
 @pytest.mark.parametrize("fault", UNBALANCED)

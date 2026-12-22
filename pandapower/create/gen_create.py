@@ -122,7 +122,8 @@ def create_gen(
         r2_ohm: Negative-sequence resistance in ohm, for the unbalanced faults of the shortcircuit calculation,
             corrected by K_G (K_S or K_SO in a power station unit); rdss_ohm if not given
         x2_ohm: Negative-sequence reactance in ohm, for the unbalanced faults of the shortcircuit calculation,
-            corrected by K_G (K_S or K_SO in a power station unit); that of xdss_pu if not given
+            corrected by K_G (K_S or K_SO in a power station unit); that of xdss_pu if not given. An infinite
+            r2_ohm or x2_ohm leaves the generator open in the negative sequence; a negative one leaves it out of those faults
         in_service: True for in_service or False for out of service
         max_p_mw: Maximum active power injection
         

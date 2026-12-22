@@ -64,7 +64,9 @@ def _sequence_currents(fault, c, z1, z2, z0=None):
     "2ph-e" that of phases b and c to earth (7.4, eq. 48 to 50), "1ph" that of phase a to earth
     (7.5, eq. 54). A Z(0) above UNEARTHED_PU, or not finite, is no path to earth: "1ph" draws
     (next to) no current there, noted, and "2ph-e" is solved as "2ph". Where the impedances in
-    series cancel, or Z(2) is NaN (its network could not be solved), nothing is computed.
+    series cancel, or Z(2) is NaN (its network could not be solved), nothing is computed. A Z(2) infinite
+    (generators open in the negative sequence) carries no I(2): "2ph" and "1ph" draw no current, and in
+    "2ph-e" I(0) = -I(1).
     """
     zero = np.zeros_like(z1)
     note = np.zeros(z1.shape)
@@ -83,6 +85,10 @@ def _sequence_currents(fault, c, z1, z2, z0=None):
                 i1 = np.where(earthed, c / (z1 + z2 * z0 / (z2 + z0)), c / (z1 + z2))
                 i2 = np.where(earthed, -i1 * z0 / (z2 + z0), -i1)
                 i0 = np.where(earthed, -i1 * z2 / (z2 + z0), 0)
+                opened = earthed & np.isinf(z2)
+                if np.any(opened):
+                    i1 = np.where(opened, c / (z1 + z0), i1)
+                    i0, i2 = np.where(opened, -i1, i0), np.where(opened, 0, i2)
                 note[~earthed] = SOLVED_AS_2PH
             else:
                 raise ValueError("No unbalanced fault %s" % fault)
@@ -382,35 +388,11 @@ def _voltages_of_currents(net, ppci, current):
     return V
 
 
-def _unbalanced_branch_currents(net, ppci, ppci_2, bus_idx, v1):
+def _calc_branch_currents(net, ppci, bus_idx):
     """
-    The conjugate currents into the branches at their from and to ends (rows) in each "2ph" or "1ph" fault (columns),
-    per unit, where the negative-sequence network ppci_2 is another than the positive one. v1 are the voltages of the
-    whole fault current in the positive-sequence network, which alone gives them where Z(2) = Z(1), and v2 those in the
-    negative one:
-
-    - "2ph", I(1) = -I(2): the largest of the currents of phases b, c and a, of a^2 v1 - a v2, a v1 - a^2 v2 and v1 - v2
-      over the sqrt(3) of the fault current, b and c turned to the fault's;
-    - "1ph", I(1) = I(2) = I(0): phase a, a third of the fault current by each sequence. The zero sequence's goes by v1,
-      as pandapower takes it; sequence_results gives it by the zero-sequence network.
+    pandapower's branch currents of the unbalanced faults: the whole fault current spread by the positive-sequence
+    network, a simplification. The exact currents are those of each sequence (_calc_branch_sequences).
     """
-    v2 = _z_columns(net, ppci_2, bus_idx) * (ppci["bus"][bus_idx, IKSS1] * ppci["internal"]["baseI"][bus_idx])
-    if net._options["fault"] == "1ph":
-        phases = [(2 * v1 + v2) / 3]
-    else:
-        turn = 1j * np.sqrt(3)
-        phases = [(A ** 2 * v1 - A * v2) / -turn, (A * v1 - A ** 2 * v2) / turn, (v1 - v2) / np.sqrt(3)]
-    found = []
-    for admittance in (ppci["internal"]["Yf"], ppci["internal"]["Yt"]):
-        largest = None
-        for v in phases:
-            current = np.conj(admittance.dot(v))
-            largest = current if largest is None else np.where(np.abs(current) > np.abs(largest), current, largest)
-        found.append(largest)
-    return found
-
-
-def _calc_branch_currents(net, ppci, ppci_2, bus_idx):
     n_sc_bus = np.shape(bus_idx)[0]
 
     case = net._options["case"]
@@ -436,11 +418,8 @@ def _calc_branch_currents(net, ppci, ppci_2, bus_idx):
             ikss[b] = ppci["bus"][b, IKSS1] * baseI[b]
             V_ikss[:, ix] = ybus_fact(ikss)
 
-    if ppci_2 is ppci:
-        ikss1_all_f = np.conj(Yf.dot(V_ikss))
-        ikss1_all_t = np.conj(Yt.dot(V_ikss))
-    else:
-        ikss1_all_f, ikss1_all_t = _unbalanced_branch_currents(net, ppci, ppci_2, bus_idx, V_ikss)
+    ikss1_all_f = np.conj(Yf.dot(V_ikss))
+    ikss1_all_t = np.conj(Yt.dot(V_ikss))
     ikss1_all_f[abs(ikss1_all_f) < 1e-10] = 0.
     ikss1_all_t[abs(ikss1_all_t) < 1e-10] = 0.
 
@@ -970,10 +949,14 @@ def _zero_sequence_spread(ppci_0, z0, bus_idx):
     """
     spread = z0 / z0[bus_idx, np.arange(len(bus_idx))]
     unearthed = ppci_0["internal"]["unearthed"][bus_idx]
-    part, v = ppci_0["internal"]["unearthed_voltage"]
-    at = bus_idx[unearthed]
-    spread[:, unearthed] = np.where(part[:, None] == part[at], v[:, None] / v[at], 0.)
+    spread[:, unearthed] = _unearthed_spread(ppci_0, bus_idx[unearthed])
     return spread
+
+
+def _unearthed_spread(ppci, at):
+    """V of every bus (row) over that of the faulted bus, for faults at the buses at of parts with no path to earth."""
+    part, v = ppci["internal"]["unearthed_voltage"]
+    return np.where(part[:, None] == part[at], v[:, None] / v[at], 0.)
 
 
 def _zero_rows(ppci, ppci_0, rows):
@@ -1031,6 +1014,13 @@ def _calc_branch_sequences(net, ppci, ppci_0, ppci_2, bus_idx, store):
         dv1, dv2 = -z1 * i1, -z2 * i2
         if "V_ikcv" in ppci["internal"]:
             dv1 += ppci["internal"].pop("V_ikcv")
+        opened = np.flatnonzero(ppci_2["internal"]["unearthed"][bus_idx]) if "unearthed" in ppci_2["internal"] else []
+        if len(opened):
+            # Z(2) infinite: no I(2), and the V(2) the fault asks for, V(1) between the phases b and c, and -V(1) in
+            # "1ph", which draws no current
+            v2 = c[opened] + dv1[bus_idx[opened], opened]
+            dv2[:, opened] = _unearthed_spread(ppci_2, bus_idx[opened]) * (
+                -v2 if net._options["fault"] == "1ph" else v2)
         if ppci_0 is None:
             dv0 = np.zeros_like(dv1)
         elif ppci_0["internal"].get("zero_solved", True):

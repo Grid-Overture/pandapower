@@ -25,7 +25,8 @@ from pandapower.shortcircuit.currents import _calc_ikss, \
     _calc_ikss_1ph, _calc_ip, _calc_ith, _calc_branch_currents, _calc_branch_currents_complex, \
     _calc_branch_sequences, _chosen_branch_rows, _fault_groups, _islands, ZERO_DATA, ZERO_NOT_HELD, SGEN_DATA
 from pandapower.shortcircuit.breaking import _breaking_sources, _calc_ib_ik, _Topology, _warn_ib_ik, TMIN_S
-from pandapower.shortcircuit.impedance import _calc_zbus, _calc_ybus, _calc_ybus_zero, _calc_rx, _inverse
+from pandapower.shortcircuit.impedance import _calc_zbus, _calc_ybus, _calc_ybus_zero, _calc_rx, _inverse, \
+    _unearthed, _voltage_without_current
 from pandapower.shortcircuit.kappa import _add_kappa_to_ppc, _generator_admittance
 from pandapower.shortcircuit.ppc_conversion import _init_ppc, _create_k_updated_ppci, _get_is_ppci_bus, \
     _missing_zero_sequence_data, _zero_sequence_not_held, _named_sgens
@@ -85,7 +86,8 @@ def calc_sc(net, bus=None,
             The unbalanced faults are solved by symmetrical components. In the negative sequence each
             generator has its own impedance r2_ohm + j x2_ohm, with the correction factor of the positive
             one, and Z(2) = Z(1) where these are not given; every other element has Z(2) = Z(1) (IEC
-            60909-0:2016, 6.1 and 6.6.1)
+            60909-0:2016, 6.1 and 6.6.1). A generator with a negative r2_ohm or x2_ohm is left out of them,
+            with a warning; zero and infinite values are taken as given
 
         **case** (str, "max")
 
@@ -153,7 +155,9 @@ def calc_sc(net, bus=None,
 
         **x_fault_ohm** (float, 0) fault reactance in Ohm
 
-        **branch_results** (bool, False) defines if short-circuit results should also be generated for branches
+        **branch_results** (bool, False) defines if short-circuit results should also be generated for branches.
+        In "2ph" and "1ph" their ikss_ka is a simplification, the whole fault current spread by the
+        positive-sequence network; the exact currents are those per phase and per sequence of sequence_results
 
         **check_connectivity** (bool, True) has no effect: the parts of the network without a source are always
         looked for, and their faults are not computed, because the calculation cannot hold them
@@ -198,8 +202,8 @@ def calc_sc(net, bus=None,
             only with a fault impedance, and that part is not held. In res_gen_sc, a note says where the
             generator takes the factor of the equivalent generator of its power station unit, where the
             transformer it names or that is marked at its bus forms no unit with it, where its K_G
-            is not calculated, and in the unbalanced faults where its r2_ohm or x2_ohm is missing or not
-            valid and its positive-sequence value is taken;
+            is not calculated, and in the unbalanced faults where its r2_ohm or x2_ohm is missing and its
+            positive-sequence value is taken, or negative and it is left out;
 
             and, with branch_results, res_line_sc, res_trafo_sc, res_trafo3w_sc, res_impedance_sc and
             res_switch_sc give at each end (from, to; hv, mv, lv; a switch's from its bus toward its
@@ -390,7 +394,7 @@ def _calc_current(net, ppci_orig, bus):
                 if net._options["fault"] == "3ph":
                     _calc_branch_currents_complex(net, this_ppci, group)
                 else:
-                    _calc_branch_currents(net, this_ppci, this_ppci_2, group)
+                    _calc_branch_currents(net, this_ppci, group)
                 if net._options["sequence_results"]:
                     _calc_branch_sequences(net, this_ppci, None, this_ppci_2, group, ppci_orig["internal"])
 
@@ -498,18 +502,30 @@ def _negative_sequence_ppci(net, ppci):
 
     Where no generator changes, ppci itself: Z(2) = Z(1), with nothing more to solve. internal "solved" is False where
     the network cannot be solved.
+
+    A connected part whose every source is a generator open in the negative sequence (an infinite Z(2)G) has no path to
+    earth there: its Z(2) is infinite, held as the zero sequence's (internal "unearthed" and "unearthed_voltage",
+    impedance._calc_ybus_zero).
     """
     if net._options["fault"] == "3ph":
         return ppci
     gen = np.flatnonzero(~np.isnan(ppci["bus"][:, GS_GEN]))
     rows = ppci["bus"][gen]
-    change = _generator_admittance(rows, (GS_GEN2, BS_GEN2, GS_IN2, BS_IN2)) - _generator_admittance(rows)
+    y2 = _generator_admittance(rows, (GS_GEN2, BS_GEN2, GS_IN2, BS_IN2))
+    change = y2 - _generator_admittance(rows)
     if not np.any(change):
         return ppci
     ppci_2 = {"baseMVA": ppci["baseMVA"], "bus": ppci["bus"].copy(), "branch": ppci["branch"], "internal": {}}
     ppci_2["bus"][gen, GS] += change.real
     ppci_2["bus"][gen, BS] += change.imag
     _calc_ybus(ppci_2)
+    if np.any(y2 == 0):
+        unearthed = _unearthed(ppci_2["internal"]["Ybus"], ppci_2["bus"], ppci_2["branch"], ppci_2["baseMVA"])
+        if np.any(unearthed):
+            ppci_2["bus"][unearthed, GS] += ppci_2["baseMVA"]
+            _calc_ybus(ppci_2)
+            ppci_2["internal"]["unearthed"] = unearthed
+            ppci_2["internal"]["unearthed_voltage"] = _voltage_without_current(ppci_2["branch"], unearthed)
     ppci_2["internal"]["solved"] = _solve_sequence(net, ppci_2)
     return ppci_2
 
@@ -587,7 +603,7 @@ def _calc_branch_results_1ph(net, ppci, ppci_0, ppci_2, group, kept):
     if net._options["fault"] == "2ph-e":
         _calc_branch_sequences(net, ppci, ppci_0, ppci_2, group, ppci["internal"])
     else:
-        _calc_branch_currents(net, ppci, ppci_2, group)
+        _calc_branch_currents(net, ppci, group)
         if net._options["sequence_results"]:
             _calc_branch_sequences(net, ppci, ppci_0, ppci_2, group, ppci["internal"])
     if net._options["return_all_currents"]:

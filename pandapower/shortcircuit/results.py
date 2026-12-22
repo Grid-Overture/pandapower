@@ -18,7 +18,7 @@ from pandapower.shortcircuit.currents import _phase_currents, NO_EARTH_PATH, SOL
     IMPEDANCES_CANCEL, ZERO_DATA, ZERO_NOT_HELD, SGEN_DATA, NEGATIVE_UNSOLVED, _switch_ends
 from pandapower.shortcircuit.impedance import EQUIPMENT, LINE_CAPACITANCE
 from pandapower.shortcircuit.kappa import _kappa
-from pandapower.shortcircuit.ppc_conversion import NAMED_ELEMENTS
+from pandapower.shortcircuit.ppc_conversion import NAMED_ELEMENTS, SHORTED
 
 import logging
 
@@ -320,7 +320,8 @@ def _get_source_sequence_results(net, ppc, ppc_0, bus):
         with np.errstate(invalid="ignore"):
             z1 = rows[:, R_EQUIV] + 1j * rows[:, X_EQUIV] - z_fault
             z2 = rows[:, R_EQUIV2] + 1j * rows[:, X_EQUIV2] - z_fault
-            dv1, dv2 = -z1 * i1, -z2 * i2
+            # no I(2) where Z(2) is infinite: its generators are open
+            dv1, dv2 = -z1 * i1, np.where(np.isinf(z2), 0., -z2 * i2)
             dv0 = np.zeros_like(dv1)
             if to_earth and ppc_0 is not None:
                 rows_0 = ppc_0["bus"][at]
@@ -328,6 +329,11 @@ def _get_source_sequence_results(net, ppc, ppc_0, bus):
                 dv0 = np.where(note == SOLVED_AS_2PH, dv2, dv0)
             to_ka = np.sqrt(3) * rows[:, BASE_KV]
             currents = [dv0 * y0 / to_ka, dv1 * y1 / to_ka, dv2 * y2 / to_ka]
+            # generators of no Z(2) carry the whole I(2) of their bus, in equal parts
+            shorted = np.flatnonzero(np.abs(np.nan_to_num(y2)) > SHORTED / 1e3)
+            if len(shorted):
+                count = np.bincount(at[shorted], minlength=len(ppc["bus"]))[at[shorted]]
+                currents[2][shorted] = -i2[shorted] * base_mva / to_ka[shorted] / count
         currents = [np.where(computed, i, np.nan) for i in currents]
         net[res] = pd.concat([net[res], pd.DataFrame(_sequence_columns(None, currents), index=element.index)],
                              axis=1)

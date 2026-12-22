@@ -108,7 +108,7 @@ _gen_columns = {
     ),
     "x2_ohm": pa.Column(
         float,
-        pa.Check.gt(0),
+        pa.Check.ge(0),
         nullable=True,
         required=False,
         description="negative-sequence reactance in ohm (unbalanced short circuits)",

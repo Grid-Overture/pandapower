@@ -37,7 +37,9 @@ voltage, per phase and per sequence, with the pre-fault voltage c at every bus. 
 case they hold the equivalent voltage source and the current source elements, added as phasors; in the other faults,
 in the minimum case and with "use_pre_fault_voltage=True", the equivalent voltage source only. Their angles are turned by the
 transformers' clocks between the faulted bus and the end (the positive sequence by them, the negative one against
-them, the zero one not), while pandapower's own branch columns keep no clocks. The option "branches" names the
+them, the zero one not), while pandapower's own branch columns keep no clocks. In two-phase and single-phase
+faults, pandapower's own "ikss_ka" of the branches is a simplification, the whole fault current spread by the
+positive-sequence network: the exact currents are those per phase and per sequence. The option "branches" names the
 elements whose branch results are wanted, so that a sweep over every bus with "return_all_currents=True" keeps its
 memory bounded. Faults in a part of the network without a source are not computed (NaN).
 
