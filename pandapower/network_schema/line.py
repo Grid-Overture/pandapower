@@ -331,8 +331,13 @@ res_line_sc_schema = pa.DataFrameSchema(
         "vm_to_pu": pa.Column(float, nullable=True, description="voltage magnitude at “”to”” bus [p.u.]"),
         "va_from_degree": pa.Column(float, nullable=True, description="voltage angle at “”from”” bus [degrees]"),
         "va_to_degree": pa.Column(float, nullable=True, description="voltage angle at “”to”” bus [degrees]"),
-        "ip_ka": pa.Column(float, nullable=True, description="peak value of the short-circuit current [kA]"),
-        "ith_ka": pa.Column(float, nullable=True, description="equivalent thermal short-circuit current [kA]"),
+        "ip_ka": pa.Column(
+            float, nullable=True, required=False, description="peak value of the short-circuit current [kA]; with ip"
+        ),
+        "ith_ka": pa.Column(
+            float, nullable=True, required=False,
+            description="equivalent thermal short-circuit current [kA]; with ith"
+        ),
         **sc_sequence_columns({"from": "“from” bus", "to": "“to” bus"}),
     },
     strict=False,
