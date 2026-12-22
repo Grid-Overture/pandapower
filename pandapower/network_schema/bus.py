@@ -27,7 +27,7 @@ bus_schema = pa.DataFrameSchema(
     _bus_columns,
     checks=[
         create_lower_equals_column_check(first_element="min_vm_pu", second_element="max_vm_pu"),
-        create_column_dependency_checks_from_metadata(["opf"], _bus_columns),
+        *create_column_dependency_checks_from_metadata(["opf"], _bus_columns),
     ],
     strict=False,
 )
@@ -70,9 +70,16 @@ res_bus_3ph_schema = pa.DataFrameSchema(
 res_bus_sc_schema = pa.DataFrameSchema(
     {
         "ikss_ka": pa.Column(float, nullable=True, description="initial short-circuit current value [kA]"),
-        "skss_mw": pa.Column(float, nullable=True, description="initial short-circuit power [MW]"),
-        "ip_ka": pa.Column(float, nullable=True, description="peak value of the short-circuit current [kA]"),
-        "ith_ka": pa.Column(float, nullable=True, description="equivalent thermal short-circuit current [kA]"),
+        "skss_mw": pa.Column(
+            float, nullable=True, required=False, description="initial short-circuit power [MW]; 3ph and 2ph only"
+        ),
+        "ip_ka": pa.Column(
+            float, nullable=True, required=False, description="peak value of the short-circuit current [kA]; with ip"
+        ),
+        "ith_ka": pa.Column(
+            float, nullable=True, required=False,
+            description="equivalent thermal short-circuit current [kA]; with ith"
+        ),
         "ib_ka": pa.Column(
             float, nullable=True, required=False,
             description="symmetrical short-circuit breaking current [kA]; with ib"
@@ -87,10 +94,12 @@ res_bus_sc_schema = pa.DataFrameSchema(
             float, nullable=True, description="reactive part of equiv. (positive/negative sequence) SC impedance [Ohm]"
         ),
         "rk0_ohm": pa.Column(
-            float, nullable=True, description="resistive part of equiv. (zero sequence) SC impedance [Ohm]"
+            float, nullable=True, required=False,
+            description="resistive part of equiv. (zero sequence) SC impedance [Ohm]; 1ph and 2ph-e only"
         ),
         "xk0_ohm": pa.Column(
-            float, nullable=True, description="reactive part of equiv. (zero sequence) SC impedance [Ohm]"
+            float, nullable=True, required=False,
+            description="reactive part of equiv. (zero sequence) SC impedance [Ohm]; 1ph and 2ph-e only"
         ),
         **{
             f"ikss{part}_{unit}": pa.Column(

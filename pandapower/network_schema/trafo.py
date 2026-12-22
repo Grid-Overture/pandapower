@@ -351,27 +351,47 @@ res_trafo_sc_schema = pa.DataFrameSchema(
             float, nullable=True, description="magnitude of the initial SC current at HV transformer bus [kA]"
         ),
         "ikss_hv_degree": pa.Column(
-            float, nullable=True, description="degree of the initial SC current at HV transformer bus [degrees]"
+            float, nullable=True, required=False,
+            description="degree of the initial SC current at HV transformer bus [degrees]; not with return_all_currents"
         ),
         "ikss_lv_ka": pa.Column(
             float, nullable=True, description="magnitude of the initial SC current at LV transformer bus [kA]"
         ),
         "ikss_lv_degree": pa.Column(
-            float, nullable=True, description="degree of the initial SC current at LV transformer bus [degrees]"
+            float, nullable=True, required=False,
+            description="degree of the initial SC current at LV transformer bus [degrees]; not with return_all_currents"
         ),
-        "p_hv_mw": pa.Column(float, nullable=True, description="active SC power flow at HV transformer bus [MW]"),
-        "q_hv_mvar": pa.Column(float, nullable=True, description="reactive SC power flow at HV transformer bus [MVAr]"),
-        "p_lv_mw": pa.Column(float, nullable=True, description="active SC power flow at LV transformer bus [MW]"),
-        "q_lv_mvar": pa.Column(float, nullable=True, description="reactive SC power flow at LV transformer bus [MVAr]"),
+        "p_hv_mw": pa.Column(
+            float, nullable=True, required=False,
+            description="active SC power flow at HV transformer bus [MW]; not with return_all_currents"
+        ),
+        "q_hv_mvar": pa.Column(
+            float, nullable=True, required=False,
+            description="reactive SC power flow at HV transformer bus [MVAr]; not with return_all_currents"
+        ),
+        "p_lv_mw": pa.Column(
+            float, nullable=True, required=False,
+            description="active SC power flow at LV transformer bus [MW]; not with return_all_currents"
+        ),
+        "q_lv_mvar": pa.Column(
+            float, nullable=True, required=False,
+            description="reactive SC power flow at LV transformer bus [MVAr]; not with return_all_currents"
+        ),
         "vm_hv_pu": pa.Column(
-            float, nullable=True, description="voltage magnitude at the high voltage (HV) bus [p.u.]"
+            float, nullable=True, required=False,
+            description="voltage magnitude at the high voltage (HV) bus [p.u.]; not with return_all_currents"
         ),
         "va_hv_degree": pa.Column(
-            float, nullable=True, description="voltage angle at the high voltage (HV) bus [degrees]"
+            float, nullable=True, required=False,
+            description="voltage angle at the high voltage (HV) bus [degrees]; not with return_all_currents"
         ),
-        "vm_lv_pu": pa.Column(float, nullable=True, description="voltage magnitude at the low voltage (LV) bus [p.u.]"),
+        "vm_lv_pu": pa.Column(
+            float, nullable=True, required=False,
+            description="voltage magnitude at the low voltage (LV) bus [p.u.]; not with return_all_currents"
+        ),
         "va_lv_degree": pa.Column(
-            float, nullable=True, description="voltage angle at the low voltage (LV) bus [degrees]"
+            float, nullable=True, required=False,
+            description="voltage angle at the low voltage (LV) bus [degrees]; not with return_all_currents"
         ),
         **sc_sequence_columns({"hv": "HV transformer bus", "lv": "LV transformer bus"}),
     },
