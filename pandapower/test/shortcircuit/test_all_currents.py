@@ -3,6 +3,7 @@
 # Copyright (c) 2016-2026 by University of Kassel and Fraunhofer Institute for Energy Economics
 # and Energy System Technology (IEE), Kassel. All rights reserved.
 
+import logging
 
 import numpy as np
 import pandas as pd
@@ -1156,6 +1157,74 @@ def test_branch_currents_do_not_depend_on_inverse_y_with_asymmetric_impedances(f
     for table in ("res_bus_sc", "res_line_sc", "res_trafo_sc", "res_trafo3w_sc"):
         assert np.nanmax(nets[0][table].values) > 0
         pd.testing.assert_frame_equal(nets[0][table], nets[1][table], rtol=1e-9, atol=1e-9)
+
+
+def impedance_switches(count, other):
+    """
+    A 110 kV grid, a YNyn transformer to 20 kV and a chain of count closed bus-bus switches with z_ohm at its lv bus,
+    with: a line from the chain's end with a switch there, and a parallel line from the lv bus open at their common
+    end ("line"); a switch at the transformer's lv side ("trafo"); a bus-bus switch without impedance at the chain's
+    end, no branch in the network but the transformer ("fused"); nothing more ("alone").
+    """
+    net = create_empty_network()
+    hv, lv = create_bus(net, 110), create_bus(net, 20)
+    create_ext_grid(net, hv, s_sc_max_mva=1000, s_sc_min_mva=800, rx_max=0.1, rx_min=0.1, x0x_max=1, x0x_min=1,
+                    r0x0_max=0.1, r0x0_min=0.1)
+    trafo = create_transformer_from_parameters(net, hv, lv, 40, 110, 20, 0.3, 12, 0, 0, vector_group="YNyn",
+                                               vk0_percent=12, vkr0_percent=0.3, mag0_percent=100, mag0_rx=0,
+                                               si0_hv_partial=0.9)
+    end = lv
+    for z_ohm in (0.1, 0.2)[:count]:
+        bus = create_bus(net, 20)
+        create_switch(net, end, bus, "b", z_ohm=z_ohm)
+        end = bus
+    if other == "line":
+        far = create_bus(net, 20)
+        data = dict(length_km=2, r_ohm_per_km=0.1, x_ohm_per_km=0.3, c_nf_per_km=0, max_i_ka=1, r0_ohm_per_km=0.3,
+                    x0_ohm_per_km=0.9, c0_nf_per_km=0, endtemp_degree=80)
+        create_switch(net, end, create_line_from_parameters(net, end, far, **data), "l")
+        create_switch(net, far, create_line_from_parameters(net, lv, far, **data), "l", closed=False)
+    elif other == "trafo":
+        create_switch(net, lv, trafo, "t")
+    elif other == "fused":
+        create_switch(net, end, create_bus(net, 20), "b")
+    return net
+
+
+@pytest.mark.parametrize("case", ("max", "min"))
+@pytest.mark.parametrize("fault", ("3ph", "2ph", "1ph"))
+@pytest.mark.parametrize("other", ("line", "trafo", "fused", "alone"))
+@pytest.mark.parametrize("count", (1, 2))
+def test_switches_with_impedance_give_each_switch_its_current_for_every_fault(count, other, fault, case):
+    """
+    With return_all_currents, each switch's current for each faulted bus is the one the fault at that bus alone gives
+    it: of its own branch with z_ohm, of its line or transformer at its bus, 0 open, NaN where its buses are one.
+    """
+    net = impedance_switches(count, other)
+    calc_sc(net, fault=fault, case=case, branch_results=True, return_all_currents=True)
+    expected = {}
+    for bus in net.bus.index:
+        alone = impedance_switches(count, other)
+        calc_sc(alone, bus=bus, fault=fault, case=case, branch_results=True)
+        expected[bus] = alone.res_switch_sc.ikss_ka
+    expected = pd.concat(expected, names=["bus", "switch"]).swaplevel().sort_index()
+    found = net.res_switch_sc.ikss_ka.sort_index()
+    assert found.index.equals(expected.index)
+    assert found.loc[:count - 1].max() > 0
+    np.testing.assert_allclose(found.values, expected.values, rtol=1e-9, atol=1e-9)
+
+
+@pytest.mark.parametrize("branches", (False, True))
+def test_a_switch_whose_buses_are_one_is_not_computed_and_named(branches, caplog):
+    net = impedance_switches(1, "fused")
+    options = {"branches": {"switch": list(net.switch.index)}} if branches else {}
+    with caplog.at_level(logging.WARNING, logger="pandapower.shortcircuit.results"):
+        calc_sc(net, branch_results=True, return_all_currents=True, **options)
+    assert net.res_switch_sc.ikss_ka.loc[1].isna().all()
+    assert net.res_switch_sc.ikss_ka.loc[0].max() > 0
+    assert [r.getMessage() for r in caplog.records if r.name == "pandapower.shortcircuit.results"] == [
+        "switch results not computed: switch 1 (a bus-bus switch without impedance joins its buses into one: its "
+        "current is not separable)"]
 
 
 if __name__ == '__main__':

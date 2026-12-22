@@ -432,6 +432,16 @@ def _get_line_all_results(net, ppc, bus):
             net.res_line_sc["ith_ka"] = minmax(value("branch_ith_f"), value("branch_ith_t"))
 
 def _get_switch_all_results(net, ppc, bus):
+    """
+    The currents of each switch for each faulted bus (return_all_currents), where the network has a closed bus-bus
+    switch with z_ohm; no current column otherwise.
+
+    Without the option branches, the current at the switch's end of its branch (_switch_ends), from its bus toward
+    its element: that of its line, trafo or trafo3w, or of its own branch with z_ohm; 0 at an open switch. With
+    branches, the larger (case "max") or the smaller ("min") of the two ends of its branch.
+
+    A closed bus-bus switch whose buses pandapower fuses into one has no current of its own: NaN, named in a warning.
+    """
     case = net._options["case"]
 
     bus, ppc_index = _get_bus_ppc_idx_for_br_all_results(net, ppc, bus)
@@ -441,26 +451,45 @@ def _get_switch_all_results(net, ppc, bus):
     multindex = pd.MultiIndex.from_product([switches, bus], names=['switch','bus'])
     net.res_switch_sc = net.res_switch_sc.reindex(multindex)
 
-    if "switch" in branch_lookup:
-        if net._options.get("branches") is None:
-            f, t = branch_lookup["switch"]
-            rows = np.arange(f, t)
-        else:
-            rows, _ = _switch_ends(net, switches)
+    if "switch" not in branch_lookup:
+        return
+    rows, from_end = _switch_ends(net, switches)
+    closed = net.switch.closed.loc[switches].values.astype(bool)
+
+    def per_fault(of_switch, shape):
+        return np.repeat(of_switch, len(ppc_index)).reshape(shape)
+
+    def value(variable):
+        found = _get_branch_result_from_internal(variable, ppc, ppc_index, rows)
+        found[per_fault(rows < 0, found.shape)] = np.nan
+        return found
+
+    if net._options.get("branches") is None:
+        def current(variable):
+            at_from, at_to = value(variable + "_f"), value(variable + "_t")
+            at_own_end = np.where(per_fault(from_end, at_from.shape), at_from, at_to)
+            return np.where(per_fault(~closed, at_own_end.shape), 0., at_own_end)
+    else:
         minmax = np.maximum if case == "max" else np.minimum
 
-        def value(variable):
-            found = _get_branch_result_from_internal(variable, ppc, ppc_index, rows)
-            found[np.repeat(rows < 0, len(ppc_index))] = np.nan  # a fused switch's current is not separable
-            return found
+        def current(variable):
+            return minmax(value(variable + "_f"), value(variable + "_t"))
 
-        net.res_switch_sc["ikss_ka"] = minmax(value("branch_ikss_f"), value("branch_ikss_t"))
-        if net._options["ip"]:
-            net.res_switch_sc["ip_ka"] = minmax(value("branch_ip_f"), value("branch_ip_t"))
-        if net._options["ith"]:
-            net.res_switch_sc["ith_ka"] = minmax(value("branch_ith_f"), value("branch_ith_t"))
-    
-    
+    net.res_switch_sc["ikss_ka"] = current("branch_ikss")
+    if net._options["ip"]:
+        net.res_switch_sc["ip_ka"] = current("branch_ip")
+    if net._options["ith"]:
+        net.res_switch_sc["ith_ka"] = current("branch_ith")
+
+    fused = switches[(rows < 0) & closed]
+    if len(fused):
+        more = len(fused) - NAMED_ELEMENTS
+        logger.warning("switch results not computed: %s%s (a bus-bus switch without impedance joins its buses into "
+                       "one: its current is not separable)" % (
+                           ", ".join("switch %s" % name for name in fused[:NAMED_ELEMENTS]),
+                           " and %d more" % more if more > 0 else ""))
+
+
 def _get_trafo_results(net, ppc):
     branch_lookup = net._pd2ppc_lookups["branch"]
     if "trafo" in branch_lookup:

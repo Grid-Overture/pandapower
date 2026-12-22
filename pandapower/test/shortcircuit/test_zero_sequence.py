@@ -24,7 +24,8 @@ The zero-sequence network of the faults to earth, against IEC 60909-0:2016 worke
   that carries nothing needs no zero-sequence data, not even the columns;
 - a two-winding transformer is its T model reduced by the connection of each winding, the same in the "pi" and
   the "t" model, K_T correcting its three legs (the leakage and the magnetizing leg) and not 3 Z_N; a transformer
-  out of service is as none, and the order of the transformers changes nothing;
+  out of service is as none, whatever its vector group (one the zero sequence does not hold raises only in
+  service), and the order of the transformers changes nothing;
 - a transformer's magnetizing data at their limits (mag0_percent 0, si0_hv_partial 0 or 1) are its T model with a
   leg of no impedance, not computed only where an earthed winding is left with no impedance to earth;
 - earth_path tells whether equipment earths the part of the zero sequence a bus is in, the lines' capacitance
@@ -789,6 +790,29 @@ def test_a_transformer_out_of_service_is_computed_whatever_its_data(vector_group
         calc_sc(n, fault="1ph", case="max", inverse_y=False, sequence_results=True)
     pd.testing.assert_frame_equal(net.res_bus_sc, expected.res_bus_sc)
     assert (net.res_bus_sc.ikss_ka > 0).all()
+
+
+@pytest.mark.parametrize("case", ["max", "min"])
+@pytest.mark.parametrize("fault", ["1ph", "2ph-e", "2ph"])
+@pytest.mark.parametrize("vector_group", ["Dyn5", "YNzn", "Dzn", *EARTHED_WINDING, "Yy", "Dd"])
+def test_a_transformer_out_of_service_is_as_none_whatever_its_vector_group(vector_group, fault, case):
+    expected, buses = between_two_grids("YNyn")
+    net = deepcopy(expected)
+    trafo(net, buses["hv"], buses["lv"], vector_group, in_service=False)
+    for n in (expected, net):
+        calc_sc(n, fault=fault, case=case, branch_results=True, sequence_results=fault != "2ph")
+    assert (net.res_bus_sc.ikss_ka > 0).all()
+    pd.testing.assert_frame_equal(net.res_bus_sc, expected.res_bus_sc)
+    for table in ("res_trafo_sc", "res_ext_grid_sc"):
+        pd.testing.assert_frame_equal(net[table].loc[expected[table].index], expected[table])
+
+
+@pytest.mark.parametrize("fault", ["1ph", "2ph-e"])
+@pytest.mark.parametrize("vector_group", ["Dyn5", "YNzn", "Dzn"])
+def test_a_vector_group_not_held_still_raises_on_a_transformer_in_service(vector_group, fault):
+    net, _ = between_two_grids(vector_group)
+    with pytest.raises(ValueError, match=vector_group):
+        calc_sc(net, fault=fault, case="max")
 
 
 @pytest.mark.parametrize("absent", [True, False])

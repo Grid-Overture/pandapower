@@ -28,7 +28,7 @@ from pandapower.pypower.idx_brch import F_BUS, T_BUS, BR_STATUS, TAP
 from pandapower.pypower.idx_bus import BASE_KV, BUS_TYPE, NONE, GS, BS
 from pandapower.pypower.idx_bus_sc import C_MAX, C_MIN, R_EQUIV, X_EQUIV, K_SG, V_G, PS_TRAFO_IX, IB, IK
 from pandapower.shortcircuit.impedance import _calc_ybus, _inverse
-from pandapower.shortcircuit.ppc_conversion import NAMED_ELEMENTS
+from pandapower.shortcircuit.ppc_conversion import NAMED_ELEMENTS, _column
 
 logger = logging.getLogger(__name__)
 
@@ -234,13 +234,6 @@ def _breaking_sources(net, ppc):
     sources["not_held"], sources["not_held_index"] = _not_held_buses(net, lookup, energized) if case == "max" else \
         (np.zeros(0, np.int64), np.zeros(0, np.int64))
     return sources
-
-
-def _column(df, name, dtype=np.float64):
-    """A column of df as an array, NaN where absent."""
-    if name not in df.columns:
-        return np.full(len(df), np.nan)
-    return pd.to_numeric(df[name], errors="coerce").to_numpy(dtype=dtype, na_value=np.nan)
 
 
 def _generator_data(net, ppc, gen, part, kept):

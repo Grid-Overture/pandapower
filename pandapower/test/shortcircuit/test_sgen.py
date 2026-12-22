@@ -531,6 +531,30 @@ def wind_power_station_unit(generator_type, in_service=True, with_grid=True, **d
 WIND_DATA = {"async": {"rx": 0.1, "lrc_pu": 5.}, "async_doubly_fed": {"rx": 0.1, "max_ik_ka": 3.88, "kappa": 1.7}}
 
 
+def outcome(net, **kwargs):
+    """The bus results of calc_sc, or the type and text of what it raises."""
+    try:
+        calc_sc(net, **kwargs)
+    except Exception as error:
+        return type(error), str(error)
+    return net.res_bus_sc
+
+
+@pytest.mark.parametrize("case", ["max", "min"])
+@pytest.mark.parametrize("fault", ["3ph", "2ph", "1ph"])
+@pytest.mark.parametrize("generator_type, column", [(generator_type, column) for generator_type in WIND_DATA
+                                                    for column in WIND_DATA[generator_type]])
+def test_a_column_absent_from_net_sgen_is_as_one_of_nan(generator_type, column, fault, case):
+    nan, absent = (wind_power_station_unit(generator_type, **WIND_DATA[generator_type]) for _ in range(2))
+    nan.sgen[column] = np.nan
+    absent.sgen = absent.sgen.drop(columns=column)
+    found = [outcome(net, fault=fault, case=case, ip=fault != "1ph") for net in (nan, absent)]
+    if isinstance(found[0], pd.DataFrame):
+        pd.testing.assert_frame_equal(found[1], found[0])
+    else:
+        assert found[1] == found[0]
+
+
 @pytest.mark.parametrize("fault", ["3ph", "2ph", "1ph", "2ph-e"])
 @pytest.mark.parametrize("with_data", [True, False])
 @pytest.mark.parametrize("generator_type", WIND_DATA)

@@ -50,6 +50,20 @@ def gen_three_bus_example():
     return net
 
 
+@pytest.mark.parametrize("case, options", [
+    (case, options) for case in ("max", "min") for options in (
+        {"fault": "3ph", "ip": True, "ith": True, "branch_results": True}, {"fault": "2ph"})] +
+    [("max", {"fault": "3ph", "ib": True, "tmin_s": 0.1})])
+def test_a_gen_without_the_column_cos_phi_is_as_one_of_nan(gen_three_bus_example, case, options):
+    nan, absent = gen_three_bus_example, copy.deepcopy(gen_three_bus_example)
+    nan.gen["cos_phi"] = np.nan
+    absent.gen = absent.gen.drop(columns="cos_phi")
+    for net in (nan, absent):
+        calc_sc(net, case=case, **options)
+    assert (absent.res_bus_sc.ikss_ka > 0).all()
+    pd.testing.assert_frame_equal(absent.res_bus_sc, nan.res_bus_sc)
+
+
 def test_max_gen(one_line_one_generator):
     net = one_line_one_generator
     calc_sc(net, case="max", inverse_y=False)

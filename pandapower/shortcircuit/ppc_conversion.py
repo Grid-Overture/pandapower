@@ -67,6 +67,13 @@ def _check_sc_data_integrity(net):
                 net.trafo[col] = False
 
 
+def _column(df, name, dtype=np.float64):
+    """A column of df as an array, NaN where absent."""
+    if name not in df.columns:
+        return np.full(len(df), np.nan)
+    return pd.to_numeric(df[name], errors="coerce").to_numpy(dtype=dtype, na_value=np.nan)
+
+
 # the elements named in full by _missing_zero_sequence_data; the others are counted
 NAMED_ELEMENTS = 10
 # trafo vector groups without a zero-sequence path, which need no zero-sequence data
@@ -315,10 +322,12 @@ def _add_sgen_sc_z(net, ppc):
         vn_net = net.bus.loc[sgen_buses, "vn_kv"].values
         base_z_ohm = vn_net ** 2 # / net.sn_mva  # by logic it must by divided by sn_mva, but why is it wrong?
 
-        z_wd_ohm = np.sqrt(2) * sgen_wd.kappa * net.bus.loc[sgen_buses, "vn_kv"].values / (np.sqrt(3) * sgen_wd.max_ik_ka)
-        z_wd_complex_ohm = (sgen_wd.rx + 1j) * z_wd_ohm / (np.sqrt(1+sgen_wd.rx**2))
+        # create_sgen writes these columns only where given: one absent is a column of NaN
+        kappa, max_ik_ka, rx = (_column(sgen_wd, column) for column in ("kappa", "max_ik_ka", "rx"))
+        z_wd_ohm = np.sqrt(2) * kappa * net.bus.loc[sgen_buses, "vn_kv"].values / (np.sqrt(3) * max_ik_ka)
+        z_wd_complex_ohm = (rx + 1j) * z_wd_ohm / (np.sqrt(1+rx**2))
         z_wd_complex_pu = z_wd_complex_ohm / base_z_ohm
-        y_wd_pu = 1 / z_wd_complex_pu.values
+        y_wd_pu = 1 / z_wd_complex_pu
 
         bus_idx, sgen_gs, sgen_bs = _sum_by_group(sgen_buses_ppc, y_wd_pu.real, y_wd_pu.imag)
         ppc['bus'][bus_idx, GS] += sgen_gs
@@ -326,7 +335,7 @@ def _add_sgen_sc_z(net, ppc):
         _add_admittance_at_fc(ppc, sgen_buses_ppc, y_wd_pu)
 
         # add kappa for peak current
-        ppc['bus'][sgen_buses_ppc, KAPPA] = sgen_wd.kappa.values
+        ppc['bus'][sgen_buses_ppc, KAPPA] = kappa
 
     sgen_g = net.sgen.loc[net.sgen.in_service & (net.sgen.generator_type=="async")]
     if len(sgen_g) > 0:
@@ -337,10 +346,11 @@ def _add_sgen_sc_z(net, ppc):
         base_z_ohm = vn_net ** 2 # / net.sn_mva  # by logic it must by divided by sn_mva, but why is it wrong?
 
         i_rg_ka = sgen_g.sn_mva / (vn_net * np.sqrt(3))
-        z_g_ohm = 1 / sgen_g.lrc_pu * np.square(vn_net) / sgen_g.sn_mva
-        z_g_complex_ohm = (sgen_g.rx + 1j) * z_g_ohm / (np.sqrt(1 + np.square(sgen_g.rx)))
+        lrc_pu, rx = _column(sgen_g, "lrc_pu"), _column(sgen_g, "rx")
+        z_g_ohm = 1 / lrc_pu * np.square(vn_net) / sgen_g.sn_mva.values
+        z_g_complex_ohm = (rx + 1j) * z_g_ohm / (np.sqrt(1 + np.square(rx)))
         z_g_complex_pu = z_g_complex_ohm / base_z_ohm
-        y_g_pu = 1 / z_g_complex_pu.values
+        y_g_pu = 1 / z_g_complex_pu
 
         bus_idx, sgen_gs, sgen_bs = _sum_by_group(sgen_buses_ppc, y_g_pu.real, y_g_pu.imag)
         ppc['bus'][bus_idx, GS] += sgen_gs

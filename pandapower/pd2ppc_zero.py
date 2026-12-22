@@ -156,6 +156,8 @@ def _add_trafo_sc_impedance_zero(net, ppc, trafo_df=None, k_st=None):
 
     In the short circuit (mode "sc"):
 
+    - a transformer out of service is an open branch, whatever its vector group: a group the zero sequence does not
+      hold raises only on a transformer in service;
     - the correction factor of the leakage, K_T (eq. 12a), or K_S or K_SO in a power station unit (k_st), also
       corrects the magnetising leg, and not 3 Z_N: "In case of unbalanced short-circuits the impedance correction
       factors shall be applied also to the negative-sequence and the zero-sequence impedances." and "Impedances
@@ -223,7 +225,10 @@ def _add_trafo_sc_impedance_zero(net, ppc, trafo_df=None, k_st=None):
             "sequence modelling \n Try : net.trafo[\"vector_group\"] = 'Dyn'"
         )
 
-    for vector_group, trafos in trafo_df.groupby("vector_group"):
+    # in the short circuit, a transformer out of service takes no part: it keeps the open branch written above, and
+    # its vector group is not read
+    in_calculation = trafo_df[trafo_df["in_service"].values.astype(bool)] if mode == "sc" else trafo_df
+    for vector_group, trafos in in_calculation.groupby("vector_group"):
         # TODO Roman: check this/expand this
         ppc_idx = trafos["_ppc_idx"].values.astype(np.int64)
 
