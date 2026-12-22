@@ -126,8 +126,8 @@ def test_without_the_data_nothing_changes(network, case, fault):
                          ids=("one", "three"))
 def test_the_factors_of_a_power_station_unit(gens, oltc, case, inverse_y):
     """
-    K_S or K_SO on Z(2) at the high-voltage side, from x''d as in Z(1); at the terminals each generator's K_G,S or K_G,SO in
-    a line-to-line fault. Each is 1 in the minimum case.
+    K_S or K_SO on Z(2) at the high-voltage side, from x''d as in Z(1); at the terminals each generator's K_G,S or
+    K_G,SO in a line-to-line fault. Each is 1 in the minimum case.
     """
     c = 1.1 if case == "max" else 1.
     k = k_unit(gens, oltc, case)
@@ -242,8 +242,8 @@ def end_phasors(net, end, sequence):
 @pytest.mark.parametrize("all_currents", (True, False))
 def test_the_branch_currents_of_pandapower(all_currents, inverse_y):
     """
-    ikss_ka of the branches: in "2ph" the largest phase current of the sequences, as in "2ph-e"; in "1ph" that of phase a
-    with the zero sequence distributed as the positive one, as pandapower takes it.
+    ikss_ka of the branches: in "2ph" the largest phase current of the sequences, as in "2ph-e"; in "1ph" that of phase
+    a with the zero sequence distributed as the positive one, as pandapower takes it.
     """
     for fault in UNBALANCED:
         net = meshed()
