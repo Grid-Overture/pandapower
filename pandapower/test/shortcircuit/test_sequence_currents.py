@@ -241,7 +241,7 @@ def test_zero_sequence_not_solved(monkeypatch):
 def test_sequence_impedances_cancel():
     z1 = np.array([1 + 2j, 1 + 2j])
     z0 = np.array([-2 * z1[0], 3 + 4j])
-    i0, i1, i2, note = _sequence_currents("1ph", np.array([1.1, 1.1]), z1, z0)
+    i0, i1, i2, note = _sequence_currents("1ph", np.array([1.1, 1.1]), z1, z1, z0)
     assert list(note) == [IMPEDANCES_CANCEL, 0]
     assert np.isnan(i1[0]) and np.isfinite(i1[1])
 

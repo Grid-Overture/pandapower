@@ -17,7 +17,7 @@ from pandapower.build_bus import _add_admittance_at_fc, _is_low_voltage, _keep_s
 from pandapower.pypower.idx_bus import GS, BS, BASE_KV, BUS_TYPE, NONE
 from pandapower.pypower.idx_brch import BR_X, BR_R, T_BUS, F_BUS, BR_STATUS
 from pandapower.pypower.idx_bus_sc import C_MAX, K_G, K_SG, V_G, \
-    PS_TRAFO_IX, GS_P, BS_P, KAPPA, GS_GEN, BS_GEN, GS_IN, BS_IN, GS_P_IN, BS_P_IN
+    PS_TRAFO_IX, GS_P, BS_P, KAPPA, GS_GEN, BS_GEN, GS_IN, BS_IN, GS_P_IN, BS_P_IN, GS_GEN2, BS_GEN2, GS_IN2, BS_IN2
 from pandapower.pypower.idx_brch_sc import K_T, K_ST
 
 import logging
@@ -34,6 +34,7 @@ def _get_is_ppci_bus(net, bus):
 def _init_ppc(net):
     _check_sc_data_integrity(net)
     _add_auxiliary_elements(net)
+    net._options["gen_left_out"], left_out_notes = _generators_left_out(net)
     ppc, _ = _pd2ppc(net)
 
     # Init the required columns to nan
@@ -44,6 +45,7 @@ def _init_ppc(net):
     # Add parameter K into ppc
     _add_kt(net, ppc)
     _add_gen_sc_z_kg_ks(net, ppc)
+    ppc["gen_notes"] = np.where(net._options["gen_left_out"], left_out_notes, ppc.get("gen_notes", ""))
     sgen_missing = _missing_sgen_data(net)
     _add_sgen_sc_z(net, ppc, sgen_missing)
     _add_ward_sc_z(net, ppc)
@@ -52,6 +54,26 @@ def _init_ppc(net):
     ppci["internal"]["sgen_missing"] = sgen_missing
 
     return ppc, ppci
+
+def _generators_left_out(net):
+    """
+    Whether each row of net.gen is left out of the calculation, as if out of service, for a negative r2_ohm or x2_ohm,
+    and a text naming the values, "" where there are none. A warning names the generators in service left out.
+    """
+    said = [["%s %g" % (c, v) for c, v in zip(("r2_ohm", "x2_ohm"), values) if v < 0]
+            for values in zip(_column(net.gen, "r2_ohm"), _column(net.gen, "x2_ohm"))]
+    if net._options["fault"] == "3ph":
+        said = [[]] * len(net.gen)  # Z(2) takes no part in it
+    left_out = np.array([bool(s) for s in said], dtype=bool)
+    text = "left out of the calculation, negative %s"
+    notes = np.array([text % ", ".join(s) if s else "" for s in said], dtype=object)
+    warned = ["gen %s: %s" % (net.gen.index[k], notes[k])
+              for k in np.flatnonzero(left_out & net.gen.in_service.values.astype(bool))]
+    if warned:
+        more = len(warned) - NAMED_ELEMENTS
+        logger.warning(" | ".join(warned[:NAMED_ELEMENTS]) + (" and %d more" % more if more > 0 else ""))
+    return left_out, notes
+
 
 def _check_sc_data_integrity(net):
     if not net.gen.empty:
@@ -76,6 +98,8 @@ def _column(df, name, dtype=np.float64):
     return pd.to_numeric(df[name], errors="coerce").to_numpy(dtype=dtype, na_value=np.nan)
 
 
+# the admittance (MW at 1 pu) of a generator whose Z(2) is zero: every other one at its bus is lost in its rounding
+SHORTED = 1e20
 # the elements named in full by _missing_zero_sequence_data; the others are counted
 NAMED_ELEMENTS = 10
 # trafo vector groups without a zero-sequence path, which need no zero-sequence data
@@ -167,7 +191,7 @@ def _missing_zero_sequence_data(net, ppc):
     if len(net.gen) and "earthed" in net.gen.columns:
         r0, x0 = column("gen", "r0_ohm"), column("gen", "x0_ohm")
         rn, xn = np.nan_to_num(column("gen", "rn_ohm")), np.nan_to_num(column("gen", "xn_ohm"))
-        check("gen", "bus", ["r0_ohm", "x0_ohm"], rows=_earthed(net.gen),
+        check("gen", "bus", ["r0_ohm", "x0_ohm"], rows=_earthed(net.gen) & ~net._options["gen_left_out"],
               zero=lambda k: r0[k] == 0 and x0[k] == 0 and rn[k] == 0 and xn[k] == 0,
               zero_columns=lambda k: ["r0_ohm", "x0_ohm", "rn_ohm", "xn_ohm"])
 
@@ -461,7 +485,74 @@ def _power_station_notes(net, unit, why, no_kg):
     return notes
 
 
+def _negative_sequence_of_generators(net, gen, r_gen, x_gen):
+    """
+    R(2)G and X(2)G of the generators in ohm, without correction factor (IEC 60909-0:2016, 6.6.1, formula (19)), and
+    for each row of net.gen a text saying which of the two are missing (a column absent or NaN) and took the
+    positive-sequence value, R_G (r_gen) or X''d (x_gen), "" where none and in "3ph". Zero and infinite values are taken
+    as given (_negative_sequence_admittance); a generator with a negative one is not here (_generators_left_out).
+
+    "If X''q is not known, it is allowed to take X(2)G = X''d." (6.6.1); "If Z(2) is not known for the calculation of
+    the initial symmetrical short-circuit current, it is allowed to take Z(2) = Z(1)." (7.1.1)
+
+    Interpretation of the standard: without r2_ohm, R(2)G is R_G also where x2_ohm is given, as IEC TR 60909-4:2021,
+    4.4.1, writes the negative-sequence impedance of a power station unit, with R_G + jX(2)G.
+    """
+    values, said = [], [[] for _ in range(len(gen))]
+    for column, positive in (("r2_ohm", r_gen), ("x2_ohm", x_gen)):
+        given = _column(gen, column)
+        missing = np.isnan(given)
+        values.append(np.where(missing, positive, given))
+        for k in np.flatnonzero(missing):
+            said[k].append("%s missing" % column)
+    notes = np.full(len(net.gen), "", dtype=object)
+    if net._options["fault"] != "3ph":
+        notes[net._is_elements_final["gen"]] = [
+            "Z(2) with the positive-sequence value: %s" % ", ".join(s) if s else "" for s in said]
+    return *values, notes
+
+
+def _negative_sequence_admittance(r2_ohm, x2_ohm, base_z_ohm, kg):
+    """
+    1 / (kg Z(2)G) per unit, and its limits: 0 where R(2)G or X(2)G is infinite (the generator is open in the negative
+    sequence), SHORTED where both are zero (it holds its bus at no negative-sequence voltage).
+    """
+    with np.errstate(divide="ignore", invalid="ignore"):
+        # as Z(1)G is written: the same impedance gives the same admittance to the last digit
+        y2 = 1 / ((r2_ohm + x2_ohm * 1j) / base_z_ohm * kg)
+    y2[np.isinf(r2_ohm) | np.isinf(x2_ohm)] = 0.
+    y2[(r2_ohm == 0) & (x2_ohm == 0)] = SHORTED
+    return y2
+
+
+def _sum_with_shorted(at, y):
+    """
+    The buses of at, and the real and the imaginary part of the sum of the admittances y at each. _sum_by_group takes
+    differences of a cumulative sum, where a SHORTED one would wipe out those of every later bus: these are added apart.
+    """
+    shorted = np.abs(y) > SHORTED / 1e3
+    others = np.where(shorted, 0., y)
+    buses, g, b = _sum_by_group(at, others.real, others.imag)
+    if np.any(shorted):
+        np.add.at(g, np.searchsorted(buses, at[shorted]), y[shorted].real)
+    return buses, g, b
+
+
 def _add_gen_sc_z_kg_ks(net, ppc):
+    """
+    The generators' admittances to earth, their correction factors and their notes. K_G, K_S or K_SO, and in a fault at
+    the generator bus of a power station unit K_G,S or K_G,SO, correct the negative-sequence impedance as the positive
+    one.
+
+    Interpretations of the standard (IEC 60909-0:2016):
+
+    - K_S on Z(2). 6.7.2 states it for K_SO only; 7.1.2 c) for all: "Impedance correction factors shall be introduced in
+      the positive-, the negative- and the zero-sequence system with exception of the impedances between neutral point
+      and earth.", and IEC TR 60909-4:2021, 4.4.1, writes Z(2)SK with K_S;
+    - K_G,S and K_G,SO on Z(2) in a line-to-line fault at the generator bus of a unit: 7.2.2 and 7.2.3 give them for the
+      three-phase fault;
+    - the factors keep x''d, whatever Z(2)G is: formula (19) takes "KG from Formula (18)".
+    """
     gen = net["gen"][net._is_elements_final["gen"]]
     if len(gen) == 0:
         return
@@ -480,6 +571,7 @@ def _add_gen_sc_z_kg_ks(net, ppc):
     r_gen, x_gen = rdss_ohm, xdss_pu * vn_gen ** 2 / sn_gen
     z_gen = (r_gen + x_gen * 1j)
     z_gen_pu = z_gen / gen_base_z_ohm
+    r2_gen, x2_gen, z2_notes = _negative_sequence_of_generators(net, gen, r_gen, x_gen)
 
     # Calculate K_G
     cmax = ppc["bus"][gen_buses_ppc, C_MAX]
@@ -489,7 +581,8 @@ def _add_gen_sc_z_kg_ks(net, ppc):
     unit, why, _ = _power_station_units(net)
     no_kg = np.zeros(len(net.gen), dtype=bool)
     no_kg[net._is_elements_final["gen"]] = ~np.isfinite(kg)
-    ppc["gen_notes"] = _power_station_notes(net, unit, why, no_kg)
+    ppc["gen_notes"] = np.array(["; ".join(filter(None, texts)) for texts in zip(
+        _power_station_notes(net, unit, why, no_kg), z2_notes)], dtype=object)
     unit = unit[net._is_elements_final["gen"]]
     ps_gen_mask = unit >= 0
     # a generator whose K_G cannot be calculated (e.g. cos_phi missing) is not corrected
@@ -516,6 +609,8 @@ def _add_gen_sc_z_kg_ks(net, ppc):
     # in a fault at its bus, a generator of a unit has its own K_G,S or K_G,SO, and K_S or K_SO in a fault to earth
     own = ks if net._options["fault"] in ("1ph", "2ph-e") else np.where(ps_gen_mask, kg, 1.)
     _keep_sc_admittance(ppc, "gen", gen.index, y_gen_pu / own)
+    y2_gen_pu = _negative_sequence_admittance(r2_gen, x2_gen, gen_base_z_ohm, kg_gen)
+    _keep_sc_admittance(ppc, "gen_negative", gen.index, y2_gen_pu / own)
     # and in a fault outside its power station unit, with the unit's K_S or K_SO (the breaking current, breaking.py)
     _keep_sc_admittance(ppc, "gen_outside_unit", gen.index, y_gen_pu / ks)
 
@@ -527,6 +622,8 @@ def _add_gen_sc_z_kg_ks(net, ppc):
     # we need to keep track of the GS abd BS values that only come from generators
     ppc["bus"][buses, GS_GEN] = gs
     ppc["bus"][buses, BS_GEN] = bs
+    # and what they are in the negative sequence (calc_sc._negative_sequence_ppci)
+    _, ppc["bus"][buses, GS_GEN2], ppc["bus"][buses, BS_GEN2] = _sum_with_shorted(gen_buses_ppc, y2_gen_pu)
 
     # Calculate G,B (r,x) on generator for peak current calculation
     r_gen_p = np.full_like(r_gen, fill_value=np.nan)
@@ -551,9 +648,9 @@ def _add_gen_sc_z_kg_ks(net, ppc):
 
     # a fault at the generator bus of a power station unit takes each generator with its own factor
     at = gen_buses_ppc[ps_gen_mask]
-    for y, columns in ((y_gen_pu, (GS_IN, BS_IN)), (y_gen_p_pu, (GS_P_IN, BS_P_IN))):
+    for y, columns in ((y_gen_pu, (GS_IN, BS_IN)), (y_gen_p_pu, (GS_P_IN, BS_P_IN)), (y2_gen_pu, (GS_IN2, BS_IN2))):
         y_in = y[ps_gen_mask] / kg[ps_gen_mask]
-        buses, gs, bs = _sum_by_group(at, y_in.real, y_in.imag)
+        buses, gs, bs = _sum_with_shorted(at, y_in)
         ppc["bus"][buses, columns[0]] = gs
         ppc["bus"][buses, columns[1]] = bs
 

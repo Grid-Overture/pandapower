@@ -328,7 +328,8 @@ def test_either_mark_makes_the_unit(oltc, gens, case, fault):
         net = one_unit(gens, oltc=oltc, marks=marks)
         calc_sc(net, case=case, fault=fault, sequence_results=True)
         found.append(net.res_bus_sc[RESULTS].values)
-        assert net.res_gen_sc.note.eq("").all() == (len(gens) == 1 or case == "min")
+        # none is said of the unit (in "1ph" the note also tells the missing Z(2))
+        assert net.res_gen_sc.note.str.contains("unit").any() == (len(gens) > 1 and case == "max")
     assert np.allclose(found[1], found[0], rtol=1e-9, atol=0, equal_nan=True)
     assert np.allclose(found[2], found[0], rtol=1e-9, atol=0, equal_nan=True)
 

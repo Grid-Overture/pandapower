@@ -21,8 +21,9 @@ please refer to the mentioned normative document or secondary literature:
 
 Note: `pandapower` currently implements three-phase (fault="3ph"), two-phase (fault="2ph", phases b and c),
 single-phase (Line-to-Ground, fault="1ph", phase a) and two-phase-to-ground (fault="2ph-e", phases b and c) faults.
-The unbalanced faults are solved by symmetrical components on the positive- and the zero-sequence networks, with
-the negative-sequence impedance taken equal to the positive-sequence one (IEC 60909-0:2016, 7.1.1). Where the zero
+The unbalanced faults are solved by symmetrical components. The negative-sequence network is the positive-sequence one
+with each generator's own negative-sequence impedance ("r2_ohm" and "x2_ohm" of `gen`), where it is given; every other
+element has the same impedance in both (IEC 60909-0:2016, 6.1, 6.6.1 and 7.1.1). Where the zero
 sequence has no path to earth, a two-phase-to-ground fault is solved as a two-phase fault. The two-phase-to-ground
 fault takes no fault impedance, pre-fault voltage, ip or ith. With "sequence_results=True", the
 results give at each fault bus the current into the fault per phase and per sequence, with angles referred to the
@@ -36,7 +37,9 @@ voltage, per phase and per sequence, with the pre-fault voltage c at every bus. 
 case they hold the equivalent voltage source and the current source elements, added as phasors; in the other faults,
 in the minimum case and with "use_pre_fault_voltage=True", the equivalent voltage source only. Their angles are turned by the
 transformers' clocks between the faulted bus and the end (the positive sequence by them, the negative one against
-them, the zero one not), while pandapower's own branch columns keep no clocks. The option "branches" names the
+them, the zero one not), while pandapower's own branch columns keep no clocks. In two-phase and single-phase
+faults, pandapower's own "ikss_ka" of the branches is a simplification, the whole fault current spread by the
+positive-sequence network: the exact currents are those per phase and per sequence. The option "branches" names the
 elements whose branch results are wanted, so that a sweep over every bus with "return_all_currents=True" keeps its
 memory bounded. Faults in a part of the network without a source are not computed (NaN).
 

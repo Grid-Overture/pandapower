@@ -82,6 +82,19 @@ Each generator is corrected with its own :math:`K_G`, also when several generato
 
 where :math:`cos\_phi` is defined in the gen table.
 
+In the negative sequence of the unbalanced faults, the short-circuit impedance is (IEC 60909-0:2016, 6.6.1, formula (19)):
+
+.. math::
+    \underline{Z}_{(2)k, gen} = K_G \cdot (r2\_ohm + j \cdot x2\_ohm)
+
+with the same :math:`K_G`, whatever the negative-sequence reactance is. Where :code:`r2_ohm` is not given,
+:code:`rdss_ohm` is taken, and where :code:`x2_ohm` is not given, the reactance of :code:`xdss_pu`; with
+"sequence_results=True", the column "note" of res_gen_sc names what was taken from the positive sequence. Zero and infinite
+values are taken as given: where either is infinite the generator is open in the negative sequence, and where both are
+zero it holds its bus at no negative-sequence voltage. (A network saved as JSON does not keep an infinite value: it is
+read as not given.) A generator with a negative value is left out of the unbalanced faults, as if out of service, with a
+warning and a note; the three-phase fault keeps it.
+
 When calculating minimum short-circuit currents, the correction factors are 1 in the positive, the negative and the zero
 sequence: :math:`K_G`, and also :math:`K_S` and :math:`K_{SO}` of the power station units with and without an on-load tap changer
 (IEC 60909-0:2016, 6.6.1, 6.7.1, 6.7.2 and 7.1.2). The parameters :math:`cos\_phi` and :math:`pg\_percent` are not needed there.

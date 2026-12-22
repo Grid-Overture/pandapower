@@ -99,6 +99,20 @@ _gen_columns = {
         description="whether the generator has a terminal-fed static exciter (breaking and steady-state "
                     "short-circuit currents)",
     ),
+    "r2_ohm": pa.Column(
+        float,
+        pa.Check.ge(0),
+        nullable=True,
+        required=False,
+        description="negative-sequence resistance in ohm (unbalanced short circuits)",
+    ),
+    "x2_ohm": pa.Column(
+        float,
+        pa.Check.ge(0),
+        nullable=True,
+        required=False,
+        description="negative-sequence reactance in ohm (unbalanced short circuits)",
+    ),
     "in_service": pa.Column(bool, description="specifies if the generator is in service"),
     "power_station_trafo": pa.Column(
         pd.Int64Dtype,
