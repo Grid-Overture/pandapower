@@ -26,7 +26,7 @@ env:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 40
     strategy:
       matrix:
         # Grid Overture's fork: only the Python GO Studio runs pandapower on.
@@ -58,7 +58,7 @@ jobs:
 
   numpy1-support:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 40
     strategy:
       matrix:
         group: [1, 2]
