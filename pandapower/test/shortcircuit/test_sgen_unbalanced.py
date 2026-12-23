@@ -374,6 +374,21 @@ def test_which_source_current_a_fault_needs(fault, own):
             assert net.res_bus_sc.note.at[0] == "sgen data missing or zero: sgen 0 (k: missing)"
 
 
+@pytest.mark.parametrize("own_data", (True, False))
+@pytest.mark.parametrize("fault", UNBALANCED)
+@pytest.mark.parametrize("no_type", (pd.NA, None, np.nan))
+def test_a_current_source_without_generator_type(no_type, fault, own_data):
+    """It is a converter as one of generator_type "current_source" is, beside units of the other types."""
+    net, typed = meshed(own_data), meshed(own_data)
+    net.sgen["generator_type"] = net.sgen.generator_type.astype(object)
+    net.sgen.loc[[0, 2, 4], "generator_type"] = no_type
+    for n in (net, typed):
+        calc_sc(n, fault=fault, sequence_results=True)
+    assert np.isfinite(net.res_bus_sc.ikss_ka).all()
+    for table in ("res_bus_sc", "res_sgen_sc"):
+        pd.testing.assert_frame_equal(net[table], typed[table], check_exact=True)
+
+
 def test_the_columns_are_written_where_given():
     net = one_bus(CONVERTER)
     columns = ["k_2ph", "k_1ph", "r2_ohm", "x2_ohm"]

@@ -542,13 +542,15 @@ def _add_sgen_negative_sequence(net, ppc, sgen_missing, z1_ohm):
     no_r2, no_x2 = np.isnan(r2_ohm), np.isnan(x2_ohm)
 
     _, missing_k = _source_current_factor(net)
-    kind = net.sgen.generator_type.values if "generator_type" in net.sgen.columns else np.full(len(net.sgen), None)
+    asynchronous = np.zeros(len(net.sgen), dtype=bool)
+    if "generator_type" in net.sgen.columns:
+        asynchronous = net.sgen.generator_type.isin(["async"]).values  # False for pd.NA too
     for k in np.flatnonzero(complete & (source | has_z1)):
         said = []
         if source[k] and missing_k[k]:
             said.append("source current with the three-phase k: %s missing" % missing_k[k])
         missing = ["%s missing" % c for c, no in (("r2_ohm", no_r2[k]), ("x2_ohm", no_x2[k])) if no]
-        if missing and not (kind[k] == "async" and len(missing) == 2):
+        if missing and not (asynchronous[k] and len(missing) == 2):
             taken = "with the positive-sequence value" if has_z1[k] else "infinite" if len(missing) == 2 else "with zero"
             said.append("Z(2) %s: %s" % (taken, ", ".join(missing)))
         notes[k] = "; ".join(said)
