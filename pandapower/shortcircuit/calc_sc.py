@@ -48,7 +48,8 @@ def calc_sc(net, bus=None,
             ith=False, tk_s=1., kappa_method="C", r_fault_ohm=0., x_fault_ohm=0.,
             branch_results=False, check_connectivity=True, return_all_currents=False,
             inverse_y=True, use_pre_fault_voltage=False, sequence_results=False, branches=None,
-            limited_series_capacitors="included", ib=False, ik=False, tmin_s=None):
+            limited_series_capacitors="included", ib=False, ik=False, tmin_s=None,
+            trafo_zero_leakage="whole", trafo_zero_mag_correction=False):
     """
     Calculates minimal or maximal symmetrical short-circuit currents.
     The calculation is based on the method of the equivalent voltage source
@@ -269,6 +270,23 @@ def calc_sc(net, bus=None,
         capacitor there. Nothing else is one: a line or an unmarked impedance of negative reactance, or a star leg
         of a trafo3w, is scaled to fc as an inductance, -X fc/f
 
+        **trafo_zero_leakage** (str, "whole") the leakage (vk0_percent, vkr0_percent) that the zero sequence of a YNy or
+        a Yyn trafo has in series with its magnetising leg, seen from the earthed star. The standard does not say:
+        "The subdivision between the two elements is arbitrary, and either can be put equal to zero." (IEC
+        60076-8:1997, 4.3)
+
+            - "whole" - all of it, whatever si0_hv_partial
+
+            - "split" - the part of the earthed winding by si0_hv_partial
+
+            - "bounds" - in case "max" none, all of it being on the unearthed side, and in case "min" all of it
+
+            The other vector groups keep si0_hv_partial, a YNyn with an open end too
+
+        **trafo_zero_mag_correction** (bool, False) if True, the correction factor of a two-winding trafo's leakage
+        (K_T, or K_S or K_SO in a power station unit) corrects the magnetising leg of its zero sequence too, in case
+        "max". IEC 60909-0:2016, 6.3.3, does not say whether that leg is one of "the zero-sequence impedances"
+
     OUTPUT:
 
     EXAMPLE:
@@ -289,6 +307,8 @@ def calc_sc(net, bus=None,
         _check_branches(net, branches, branch_results, return_all_currents)
     _check_series_capacitors(net, limited_series_capacitors)
     _check_breaking_options(fault, case, ib, ik, tmin_s, use_pre_fault_voltage)
+    if trafo_zero_leakage not in ("whole", "split", "bounds"):
+        raise ValueError('trafo_zero_leakage must be "whole", "split" or "bounds", not %r' % (trafo_zero_leakage,))
 
     if len(net.gen) and (ip or (ith and not ik)):
         logger.warning("aperiodic, thermal short-circuit currents are only implemented for "
@@ -332,7 +352,8 @@ def calc_sc(net, bus=None,
                     branch_results=branch_results, kappa_method=kappa_method, return_all_currents=return_all_currents,
                     inverse_y=inverse_y, use_pre_fault_voltage=use_pre_fault_voltage,
                     sequence_results=sequence_results, branches=branches,
-                    limited_series_capacitors=limited_series_capacitors, ib=ib, ik=ik, tmin_s=tmin_s)
+                    limited_series_capacitors=limited_series_capacitors, ib=ib, ik=ik, tmin_s=tmin_s,
+                    trafo_zero_leakage=trafo_zero_leakage, trafo_zero_mag_correction=trafo_zero_mag_correction)
     init_results(net, "sc")
 
     if fault in ("2ph", "3ph"):

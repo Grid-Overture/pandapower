@@ -8,8 +8,8 @@ import numpy as np
 import pandas as pd
 
 from pandapower.pd2ppc import _pd2ppc, _ppc2ppci
-from pandapower.pd2ppc_zero import _earthed, _neutral_per_winding, _ohm, _trafo3w_windings, EARTHED_STAR, DELTA, \
-    ZIGZAG
+from pandapower.pd2ppc_zero import _earthed, _earthed_star_share, _neutral_per_winding, _ohm, _trafo3w_windings, \
+    EARTHED_STAR, DELTA, ZIGZAG
 from pandapower.auxiliary import _add_auxiliary_elements, _sum_by_group
 from pandapower.build_branch import get_trafo_values, _transformer_correction_factor, _generator_correction_factor, \
     _power_station_units, _calculate_sc_voltages_of_equivalent_transformers_zero_sequence, ZERO_SEQUENCE_COLUMNS
@@ -320,13 +320,22 @@ def _trafo_zero_limits(net, groups):
     no impedance to earth. In the T model of the zero sequence (_add_trafo_sc_impedance_zero) si0_hv_partial of 0 or
     1 gives the hv or the lv leg no leakage, and so no impedance where its winding has no neutral impedance, and
     mag0_percent of 0 the star point's none: each alone is a network like any other, both together earth the winding
-    solidly. A zigzag hv winding has its leg alone, and a ZNyn's star the other two.
+    solidly. A zigzag hv winding has its leg alone, and a ZNyn's star the other two. The leakage in the leg of a YNy's
+    or a Yyn's star is that of trafo_zero_leakage (_earthed_star_share): with "whole" none is left without, and with
+    "bounds" si0_hv_partial has no part in it and is not named.
     """
     trafo = net.trafo
     if "mag0_percent" not in trafo.columns or "si0_hv_partial" not in trafo.columns:
         return {}
     no_mag = trafo.mag0_percent.values.astype(float) == 0
-    si0 = trafo.si0_hv_partial.values.astype(float)
+    si0 = trafo.si0_hv_partial.values.astype(float).copy()
+    by_option = np.zeros(len(trafo), dtype=bool)
+    if net._options["trafo_zero_leakage"] != "split":
+        for group in ("yny", "yyn"):
+            rows = groups == group
+            share = _earthed_star_share(net, group, si0[rows])
+            si0[rows] = share if group == "yny" else 1 - share
+            by_option |= rows
     at_limit = (si0 == 0) | (no_mag & (si0 == 1))
     for group in np.unique(groups[at_limit]):
         rows = np.flatnonzero(at_limit & (groups == group))
@@ -335,7 +344,7 @@ def _trafo_zero_limits(net, groups):
         at_limit[rows] = np.where(si0[rows] == 0, hv, lv) == 0
     found = {}
     for k in np.flatnonzero(at_limit):
-        named = ["mag0_percent", "si0_hv_partial"] if si0[k] == 0 else ["mag0_percent"]
+        named = ["mag0_percent", "si0_hv_partial"] if si0[k] == 0 and not by_option[k] else ["mag0_percent"]
         if groups[k] in ("znyn", "znd", "zny", "zd"):
             if si0[k] == 0:
                 found[k] = ["si0_hv_partial"]

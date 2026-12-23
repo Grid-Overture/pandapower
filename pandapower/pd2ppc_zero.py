@@ -158,31 +158,36 @@ def _add_trafo_sc_impedance_zero(net, ppc, trafo_df=None, k_st=None):
 
     - a transformer out of service is an open branch, whatever its vector group: a group the zero sequence does not
       hold raises only on a transformer in service;
-    - the correction factor of the leakage, K_T (eq. 12a), or K_S or K_SO in a power station unit (k_st), also
-      corrects the magnetising leg, and not 3 Z_N: "In case of unbalanced short-circuits the impedance correction
-      factors shall be applied also to the negative-sequence and the zero-sequence impedances." and "Impedances
-      between a star point and earth shall be introduced without correction factor." (IEC 60909-0:2016, 6.3.3);
-      "Z(0)K = KT Z(0), KT from equation (12a) or (12b) of IEC 60909-0; ZN without correction factor." (IEC TR
-      60909-4:2000, table 1, note 2));
+    - the leakage has the correction factor K_T (eq. 12a), or K_S or K_SO in a power station unit (k_st), and 3 Z_N
+      has none. The magnetising leg has that factor with trafo_zero_mag_correction alone, off by default;
     - the groups of Y, YN and D windings (Dyn, YNd, Yyn, YNy, YNyn) take the T reduced by the connection of each
       winding, the same in both trafo_model: an earthed star's leg joins its bus, a delta's leg is closed to earth
       inside the transformer, an unearthed star's leg is open (_earthed_star_admittance; a YNyn, the pi of the T).
-      The zigzag groups keep pandapower's reductions of the T.
+      The zigzag groups keep pandapower's reductions of the T;
+    - how much of the leakage is in the leg of a YNy's or a Yyn's earthed star is trafo_zero_leakage
+      (_earthed_star_share), all of it by default. Every other group takes the split of si0_hv_partial: a YNyn with
+      its other end open is by default not the YNy of the same data.
 
-    Interpretations of the standard:
+    Interpretation: the factor on the magnetising leg. "In case of unbalanced short-circuits the impedance correction
+    factors shall be applied also to the negative-sequence and the zero-sequence impedances." and "Impedances between
+    a star point and earth shall be introduced without correction factor." (IEC 60909-0:2016, 6.3.3); "Z(0)K = KT
+    Z(0), KT from equation (12a) or (12b) of IEC 60909-0; ZN without correction factor." (IEC TR 60909-4:2000, table 1,
+    note 2)). Neither says whether the magnetising leg is one of those impedances. K_T was found from the short-circuit
+    reactance alone, in a three-phase fault: "This configuration has been used for the development of the impedance
+    correction factor KT", "single-fed short circuits at the low-voltage side" (IEC TR 60909-1:2002, 2.3.1), with
+    X_T = u_Xr / 100 % U_rTLV^2 / S_rT (formula (60)). The default follows upstream pandapower and PowerFactory.
 
-    - the factor on the magnetising leg. The standard corrects the transformer's Z(0), a value measured at its
-      terminals: "the impedance, expressed in ohms per phase at rated frequency, between the line terminals of a
-      three-phase star-connected or zigzag-connected winding, connected together, and its neutral terminal" (IEC
-      60076-1, 3.7.3), which includes the magnetising path. The factor on the three legs of the T corrects that
-      Z(0) as a whole, whatever the connection; "a star point" is read as the winding's neutral terminal, whose
-      impedance is Z_N (as note 2 names it), not as the star point inside the T;
-    - the magnetising leg with a delta or an unearthed star winding. Table 1 of IEC TR 60909-4 gives the
-      transformer's Z(0) as one impedance, and "The zero-sequence impedance may have several values because it
-      depends on how the terminals of the other winding or windings are connected and loaded." (IEC 60076-1,
-      3.7.3, note 1). vk0_percent and mag0_percent are the T's legs, so the T is reduced by that connection: from
-      a YNd's or a Dyn's star, its own leg and then the magnetising leg in parallel with the delta's leg; from a
-      YNy's or a Yyn's, its own leg and then the magnetising leg.
+    Interpretation: the place of a YNy's or a Yyn's leakage. "The subdivision between the two elements is arbitrary,
+    and either can be put equal to zero." (IEC 60076-8:1997, 4.3), but the transformer's Z(0) seen from its star
+    depends on it. The default follows upstream pandapower and PowerFactory: the whole leakage and then the
+    magnetising leg. Upstream does so in the "pi" model, that of calc_sc; in the "t" model, which
+    use_pre_fault_voltage can bring, it splits a YNy's leakage, and here the option means the same in both.
+
+    Interpretation: the magnetising leg with a delta winding. Table 1 of IEC TR 60909-4 gives the transformer's Z(0)
+    as one impedance, and "The zero-sequence impedance may have several values because it depends on how the terminals
+    of the other winding or windings are connected and loaded." (IEC 60076-1, 3.7.3, note 1). vk0_percent and
+    mag0_percent are the T's legs, so the T is reduced by that connection: from a YNd's or a Dyn's star, its own leg
+    and then the magnetising leg in parallel with the delta's leg.
 
     The unbalanced power flow (mode "pf_3ph") keeps its formulas.
     """
@@ -355,10 +360,11 @@ def _add_trafo_sc_impedance_zero(net, ppc, trafo_df=None, k_st=None):
             cmax = net._ppc["bus"][lv_buses_ppc, C_MAX]
             case = net._options["case"]
             kt = _transformer_correction_factor(power_station_unit, vk_percent, vkr_percent, sn_trafo_mva, cmax, case)
-            # K_T, or K_S or K_SO (K_ST) in a power station unit (IEC 60909-0:2016, 6.3.3 and 6.7), on the three
-            # legs of the T: the leakage and the magnetising leg
+            # K_T, or K_S or K_SO (K_ST) in a power station unit (IEC 60909-0:2016, 6.3.3 and 6.7), on the leakage,
+            # and on the magnetising leg where asked
             z0_k *= kt * k_st_tr
-            z0_mag *= kt * k_st_tr
+            if net["_options"]["trafo_zero_mag_correction"]:
+                z0_mag *= kt * k_st_tr
 
         # The neutral earthing impedance Z_N of each winding: the current in it is three times the winding's I(0),
         # so the winding's own leg of the T model has 3 Z_N in series, whole, whatever share of the leakage
@@ -445,7 +451,8 @@ def _add_trafo_sc_impedance_zero(net, ppc, trafo_df=None, k_st=None):
 
         elif vector_group.lower() == "yyn":
             if mode == "sc":
-                y = _earthed_star_admittance(z2, z1, z3, other_is_delta=False)
+                own = _earthed_star_share(net, vector_group, si0_hv_partial) * z0_k + zn_lv
+                y = _earthed_star_admittance(own, None, z3, other_is_delta=False)
             elif trafo_model == "pi":
                 y = 1 / (z0_mag + z0_kn).astype(complex)  # pi model
             else:
@@ -471,7 +478,8 @@ def _add_trafo_sc_impedance_zero(net, ppc, trafo_df=None, k_st=None):
 
         elif vector_group.lower() == "yny":
             if mode == "sc":
-                y = _earthed_star_admittance(z1, z2, z3, other_is_delta=False)
+                own = _earthed_star_share(net, vector_group, si0_hv_partial) * z0_k + zn_hv
+                y = _earthed_star_admittance(own, None, z3, other_is_delta=False)
             elif trafo_model == "pi":
                 y = 1 / (z0_mag + z0_kn).astype(complex)  # pi model
             else:
@@ -536,13 +544,27 @@ def _add_trafo_sc_impedance_zero(net, ppc, trafo_df=None, k_st=None):
     del net.trafo["_ppc_idx"]
 
 
+def _earthed_star_share(net, vector_group, si0_hv_partial):
+    """
+    The share of the leakage in the leg of the earthed star of each YNy or Yyn, by the option trafo_zero_leakage of
+    the short circuit: "whole", all of it; "split", the earthed winding's by si0_hv_partial; "bounds", the end of the
+    arbitrary subdivision (IEC 60076-8:1997, 4.3) with the largest current in case "max", none, and with the smallest
+    one in case "min", all of it.
+    """
+    leakage = net["_options"]["trafo_zero_leakage"]
+    if leakage == "split":
+        return si0_hv_partial if vector_group.lower() == "yny" else 1 - si0_hv_partial
+    none = leakage == "bounds" and net["_options"]["case"] == "max"
+    return np.full(len(si0_hv_partial), 0. if none else 1.)
+
+
 def _earthed_star_admittance(own, other, magnetising, other_is_delta):
     """
     The admittance to earth of a two-winding transformer's zero-sequence T seen from the bus of its earthed star
     winding, the T reduced by the connection of the other winding: the star's own leg (with its 3 Z_N), then from
     the T's star point to earth the magnetising leg, in parallel with the other winding's leg where that winding is
-    a delta (closed to earth inside the transformer), alone where it is an unearthed star (its leg open). Infinite
-    where that impedance is 0: the short circuit notes the transformer (_trafo_zero_limits).
+    a delta (closed to earth inside the transformer), alone where it is an unearthed star (its leg open, other not
+    read). Infinite where that impedance is 0: the short circuit notes the transformer (_trafo_zero_limits).
     """
     if other_is_delta:
         # the parallel of two legs, 0 where either is 0
