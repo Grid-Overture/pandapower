@@ -17,8 +17,8 @@ controllable**;boolean;True / False;states if sgen is controllable or not, sgen 
 k***;float;:math:`\geq` 0;ratio of short circuit current to nominal current
 k_2ph***;float;:math:`\geq` 0;ratio of the positive-sequence source current of a full size converter to its nominal current in a line-to-line short circuit, with earth connection or not (k where not given)
 k_1ph***;float;:math:`\geq` 0;ratio of the positive-sequence source current of a full size converter to its nominal current in a line-to-earth short circuit (k where not given)
-r2_ohm***;float;:math:`\geq` 0;negative sequence resistance in ohm at the bus of the sgen (unbalanced faults of the short circuit); where not given that of the positive sequence, and for a full size converter zero, or infinite where x2_ohm is not given either
-x2_ohm***;float;:math:`\geq` 0;negative sequence reactance in ohm at the bus of the sgen (unbalanced faults of the short circuit); where not given that of the positive sequence, and for a full size converter zero, or infinite where r2_ohm is not given either
+r2_ohm***;float;:math:`\geq` 0;negative sequence resistance in ohm at the bus of the sgen (unbalanced faults of the short circuit), where not given that of the positive sequence, and for a full size converter zero, or infinite where x2_ohm is not given either
+x2_ohm***;float;:math:`\geq` 0;negative sequence reactance in ohm at the bus of the sgen (unbalanced faults of the short circuit), where not given that of the positive sequence, and for a full size converter zero, or infinite where r2_ohm is not given either
 rx***;float;:math:`\geq` 0;R/X ratio for short circuit impedance. Only relevant if type is specified as motor so that sgen is treated as asynchronous motor
 in_service*;boolean;True / False;specifies if the generator is in service.
 id_q_capability_characteristic;integer;:math:`\geq` 0;references the index of the characteristic from the q_capability_characteristic
