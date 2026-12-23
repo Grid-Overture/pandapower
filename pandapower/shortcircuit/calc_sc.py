@@ -87,9 +87,10 @@ def calc_sc(net, bus=None,
             generator has its own impedance r2_ohm + j x2_ohm, with the correction factor of the positive
             one, and Z(2) = Z(1) where these are not given (IEC 60909-0:2016, 6.6.1). So has each sgen
             (6.8.3 and 6.9), without a factor: without them a doubly fed or asynchronous unit has
-            Z(2) = Z(1), and a full size converter none, as its Z(1) is infinite. Every other element has
-            Z(2) = Z(1) (6.1). A gen or an sgen with a negative r2_ohm or x2_ohm is left out of these
-            faults, with a warning; zero and infinite values are taken as given
+            Z(2) = Z(1), and a full size converter is open (IEC 60909-0:2026, 6.11.5); of a converter with
+            one of them the other is zero. Every other element has Z(2) = Z(1) (6.1). A gen or an sgen with
+            a negative r2_ohm or x2_ohm is left out of these faults, with a warning; zero and infinite
+            values are taken as given
 
             In case "max" the full size converters (sgen with current_source) add to them by formulas (47),
             (51) to (53) and (55), with the source current of each fault: k_2ph in "2ph" and "2ph-e", k_1ph

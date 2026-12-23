@@ -101,7 +101,8 @@ def meshed(own_data=True):
     create_gen(net, 3, p_mw=0., vn_kv=110., sn_mva=60., xdss_pu=0.2, rdss_ohm=0.5, cos_phi=0.85, r2_ohm=0.7, x2_ohm=55.)
     for bus, sn_mva, unit, data in (
             (1, 100., CONVERTER, {"k_2ph": 1.1, "k_1ph": 0.8}), (2, 50., CONVERTER, {"r2_ohm": 6., "x2_ohm": 90.}),
-            (3, 50., CONVERTER, {}), (3, 20., CONVERTER, {"k_2ph": 0.}), (4, 30., CONVERTER, {"k_1ph": 0.9}),
+            (3, 50., CONVERTER, {}), (3, 20., CONVERTER, {"k_2ph": 0., "r2_ohm": 300.}),
+            (4, 30., CONVERTER, {"k_1ph": 0.9, "x2_ohm": 25.}),
             (1, 80., DOUBLY_FED, {"r2_ohm": 4., "x2_ohm": 60.}), (2, 25., ASYNC, {"x2_ohm": 70.})):
         create_sgen(net, bus, p_mw=0., sn_mva=sn_mva, **unit, **(data if own_data else {}))
     return net
@@ -146,7 +147,7 @@ def nodal_impedances(net):
             y[1][sgen.bus, sgen.bus] += vn_kv ** 2 / S_BASE / z1
             z2 = complex(z1.real if np.isnan(r2) else r2, z1.imag if np.isnan(x2) else x2)
         else:
-            z2 = complex(r2, x2)
+            z2 = np.nan if np.isnan(r2) and np.isnan(x2) else complex(np.nan_to_num(r2), np.nan_to_num(x2))
         if not np.isnan(z2):
             y[2][sgen.bus, sgen.bus] += vn_kv ** 2 / S_BASE / z2
     z0 = np.full(5, np.inf, dtype=np.complex128)
@@ -261,7 +262,7 @@ def test_beside_a_power_station_unit(fault, oltc):
 SAID_K = {"2ph": "source current with the three-phase k: k_2ph missing",
           "1ph": "source current with the three-phase k: k_1ph missing"}
 SAID_K["2ph-e"] = SAID_K["2ph"]
-OPEN, SAME = "Z(2) infinite, as Z(1): ", "Z(2) with the positive-sequence value: "
+OPEN, ZERO, SAME = "Z(2) infinite: ", "Z(2) with zero: ", "Z(2) with the positive-sequence value: "
 R2, X2 = "r2_ohm missing", "x2_ohm missing"
 Z_WD = np.sqrt(2) * 1.7 * 20. / (SQRT3 * 0.8) * (0.1 + 1j) / np.sqrt(1.01)
 Z_WA = 20. ** 2 / 50. / 5. * (0.1 + 1j) / np.sqrt(1.01)
@@ -272,8 +273,10 @@ TAKEN = (
     (CONVERTER, 0., 0., 0., ""),
     (CONVERTER, np.inf, 6., np.inf, ""),
     (CONVERTER, np.nan, np.nan, np.inf, OPEN + R2 + ", " + X2),
-    (CONVERTER, np.nan, 6., np.inf, OPEN + R2),
-    (CONVERTER, 0.5, np.nan, np.inf, OPEN + X2),
+    (CONVERTER, np.nan, 6., 6j, ZERO + R2),
+    (CONVERTER, 0.5, np.nan, 0.5, ZERO + X2),
+    (CONVERTER, np.nan, 0., 0., ZERO + R2),
+    (CONVERTER, np.nan, np.inf, np.inf, ZERO + R2),
     (DOUBLY_FED, 0.5, 6., 0.5 + 6j, ""),
     (DOUBLY_FED, 0., 0., 0., ""),
     (DOUBLY_FED, 0.5, np.inf, np.inf, ""),
@@ -306,8 +309,9 @@ def test_what_is_taken_and_said(unit, r2_ohm, x2_ohm, z2_unit, said, fault):
 
 @pytest.mark.parametrize("inverse_y", (True, False))
 @pytest.mark.parametrize("fault", UNBALANCED)
-@pytest.mark.parametrize("given, near", ((np.inf, 1e9), (0., 1e-9)))
+@pytest.mark.parametrize("given, near", ((np.inf, 1e9), (0., 1e-7)))
 def test_zero_and_infinite_are_the_limits(given, near, fault, inverse_y):
+    """Not nearer to zero: the admittances of the other buses would lose digits in the sum with one that large."""
     found = []
     for value in (given, near):
         net = meshed()

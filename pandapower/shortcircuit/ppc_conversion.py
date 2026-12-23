@@ -519,13 +519,17 @@ def _add_sgen_negative_sequence(net, ppc, sgen_missing, z1_ohm):
 
     "In case of unbalanced short circuits the negative-sequence impedances Z(2)PF depend on the design and control
     strategies, the values are given by the manufacturer." (full size converters, IEC 60909-0:2016, 6.9); "In case of
-    unbalanced short-circuits, Z(2)WD depends on the design and control strategies" (doubly fed units, 6.8.3). A value
-    missing is that of the positive sequence: "If Z(2) is not known for the calculation of the initial symmetrical
-    short-circuit current, it is allowed to take Z(2) = Z(1)." (7.1.1), infinite for a converter. For units with
-    asynchronous generator that is the standard's own value, "Z(2)WA/ZWA = 1 can be used" (6.8.2), and not noted. Zero
-    and infinite values are taken as given; a unit with a negative one is not here (_left_out).
+    unbalanced short-circuits, Z(2)WD depends on the design and control strategies" (doubly fed units, 6.8.3). Zero and
+    infinite values are taken as given; a unit with a negative one is not here (_left_out).
 
-    Interpretation: a converter with one of r2_ohm and x2_ohm has the other infinite, and so its Z(2).
+    Of a unit with a Z(1), a value missing is that of the positive sequence: "If Z(2) is not known for the calculation
+    of the initial symmetrical short-circuit current, it is allowed to take Z(2) = Z(1)." (7.1.1). For units with
+    asynchronous generator that is the standard's own value, "Z(2)WA/ZWA = 1 can be used" (6.8.2), and not noted.
+
+    Interpretations, of a unit without one (a full size converter): with neither value its Z(2) is infinite, as the next
+    edition has it: "The positive-sequence shunt impedance ZPC and the negative-sequence impedance Z(2)PC are assumed to
+    be infinite." (IEC 60909-0:2026, 6.11.5); with one of them the other is zero, so that the value given counts:
+    x2_ohm alone is a pure reactance, r2_ohm alone a pure resistance.
     """
     notes = np.full(len(net.sgen), "", dtype=object)
     ppc["bus"][:, [GS_SGEN2, BS_SGEN2]] = 0.
@@ -545,15 +549,15 @@ def _add_sgen_negative_sequence(net, ppc, sgen_missing, z1_ohm):
             said.append("source current with the three-phase k: %s missing" % missing_k[k])
         missing = ["%s missing" % c for c, no in (("r2_ohm", no_r2[k]), ("x2_ohm", no_x2[k])) if no]
         if missing and not (kind[k] == "async" and len(missing) == 2):
-            said.append("Z(2) %s: %s" % ("with the positive-sequence value" if has_z1[k] else "infinite, as Z(1)",
-                                         ", ".join(missing)))
+            taken = "with the positive-sequence value" if has_z1[k] else "infinite" if len(missing) == 2 else "with zero"
+            said.append("Z(2) %s: %s" % (taken, ", ".join(missing)))
         notes[k] = "; ".join(said)
 
     rows = np.flatnonzero(complete & (source | has_z1) & ~(no_r2 & no_x2))
     if len(rows):
         z1 = z1_ohm[rows]
-        r2 = np.where(no_r2[rows], np.where(has_z1[rows], z1.real, np.inf), r2_ohm[rows])
-        x2 = np.where(no_x2[rows], np.where(has_z1[rows], z1.imag, np.inf), x2_ohm[rows])
+        r2 = np.where(no_r2[rows], np.where(has_z1[rows], z1.real, 0.), r2_ohm[rows])
+        x2 = np.where(no_x2[rows], np.where(has_z1[rows], z1.imag, 0.), x2_ohm[rows])
         base_z_ohm = net.bus.loc[net.sgen.bus.values[rows], "vn_kv"].values ** 2
         y1 = np.zeros(len(rows), dtype=np.complex128)
         y1[has_z1[rows]] = 1 / (z1 / base_z_ohm)[has_z1[rows]]

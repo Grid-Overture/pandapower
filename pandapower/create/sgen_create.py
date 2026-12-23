@@ -121,9 +121,9 @@ def create_sgen(
         k_1ph: The same ratio in a line-to-earth short circuit; k if not given
         r2_ohm: Negative-sequence resistance in ohm at the bus of the sgen, for the unbalanced faults of the shortcircuit
             calculation (provided by the manufacturer)
-        x2_ohm: Negative-sequence reactance in ohm, as r2_ohm. One not given is that of the positive sequence, infinite
-            for a full size converter. An infinite value leaves the sgen open in the negative sequence; a negative one
-            leaves it out of those faults
+        x2_ohm: Negative-sequence reactance in ohm, as r2_ohm. One not given is that of the positive sequence; of a full
+            size converter, which has none, it is zero, and with neither given the converter is open in the negative
+            sequence, as with an infinite value. A negative one leaves the sgen out of those faults
 
     Returns:
         The ID of the created sgen
@@ -262,9 +262,9 @@ def create_sgens(
         k_1ph: The same ratio in a line-to-earth short circuit; k if not given
         r2_ohm: Negative-sequence resistance in ohm at the bus of the sgen, for the unbalanced faults of the shortcircuit
             calculation (provided by the manufacturer)
-        x2_ohm: Negative-sequence reactance in ohm, as r2_ohm. One not given is that of the positive sequence, infinite
-            for a full size converter. An infinite value leaves the sgen open in the negative sequence; a negative one
-            leaves it out of those faults
+        x2_ohm: Negative-sequence reactance in ohm, as r2_ohm. One not given is that of the positive sequence; of a full
+            size converter, which has none, it is zero, and with neither given the converter is open in the negative
+            sequence, as with an infinite value. A negative one leaves the sgen out of those faults
 
     Returns:
         The IDs of the created elements

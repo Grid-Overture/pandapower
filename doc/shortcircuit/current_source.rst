@@ -39,7 +39,10 @@ to be provided by the manufacturer." (6.9): it is :math:`k\_2ph` times the rated
 :math:`k\_1ph` times in "1ph", and :math:`k` times, as in "3ph", where these are not given.
 
 In the negative sequence, a full converter element and a DFIG have the impedance ``r2_ohm`` + j ``x2_ohm`` their
-manufacturer gives, in ohm at their bus (6.8.3 and 6.9). Where a value is not given it is that of the positive sequence
-(7.1.1): the DFIG's own, and infinite for a full converter. Zero and infinite values are taken as given; an sgen with a
-negative one is left out of the unbalanced faults, with a warning. With ``sequence_results=True``, the column "note" of
-``res_sgen_sc`` tells for each sgen which data are missing and what is taken instead.
+manufacturer gives, in ohm at their bus (6.8.3 and 6.9). A value not given for a DFIG is that of its positive sequence
+(7.1.1). A full converter with neither value is open in the negative sequence: "The positive-sequence shunt impedance ZPC
+and the negative-sequence impedance Z(2)PC are assumed to be infinite." (IEC 60909-0:2026, 6.11.5). With one of them the
+other is zero, an interpretation: ``x2_ohm`` alone is a pure reactance and ``r2_ohm`` alone a pure resistance. Zero and
+infinite values are taken as given; an sgen with a negative one is left out of the unbalanced faults, with a warning.
+With ``sequence_results=True``, the column "note" of ``res_sgen_sc`` tells for each sgen which data are missing and what
+is taken instead.
