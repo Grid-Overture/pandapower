@@ -18,7 +18,7 @@ from pandapower.pypower.idx_brch_sc import K_ST, IKSS_F, IKSS_T, IP_F, IP_T, ITH
     QKSS_T, VKSS_MAGN_F, VKSS_MAGN_T, VKSS_ANGLE_F, VKSS_ANGLE_T, IKSS_ANGLE_F, IKSS_ANGLE_T
 from pandapower.pypower.idx_bus import GS, BS
 from pandapower.pypower.idx_bus_sc import R_EQUIV, X_EQUIV, SC_NOTE, GS_GEN, GS_GEN2, BS_GEN2, GS_IN2, BS_IN2, \
-    R_EQUIV2, X_EQUIV2
+    R_EQUIV2, X_EQUIV2, GS_SGEN2, BS_SGEN2
 from pandapower.results import _copy_results_ppci_to_ppc, BRANCH_RESULTS_KEYS
 from pandapower.results import init_results
 from pandapower.shortcircuit.currents import _calc_ikss, \
@@ -85,9 +85,16 @@ def calc_sc(net, bus=None,
 
             The unbalanced faults are solved by symmetrical components. In the negative sequence each
             generator has its own impedance r2_ohm + j x2_ohm, with the correction factor of the positive
-            one, and Z(2) = Z(1) where these are not given; every other element has Z(2) = Z(1) (IEC
-            60909-0:2016, 6.1 and 6.6.1). A generator with a negative r2_ohm or x2_ohm is left out of them,
-            with a warning; zero and infinite values are taken as given
+            one, and Z(2) = Z(1) where these are not given (IEC 60909-0:2016, 6.6.1). So has each sgen
+            (6.8.3 and 6.9), without a factor: without them a doubly fed or asynchronous unit has
+            Z(2) = Z(1), and a full size converter is open (IEC 60909-0:2026, 6.11.5); of a converter with
+            one of them the other is zero. Every other element has Z(2) = Z(1) (6.1). A gen or an sgen with
+            a negative r2_ohm or x2_ohm is left out of these faults, with a warning; zero and infinite
+            values are taken as given
+
+            In case "max" the full size converters (sgen with current_source) add to them by formulas (47),
+            (51) to (53) and (55), with the source current of each fault: k_2ph in "2ph" and "2ph-e", k_1ph
+            in "1ph", and k, that of "3ph", where these are not given
 
         **case** (str, "max")
 
@@ -176,10 +183,11 @@ def calc_sc(net, bus=None,
             - the current into the fault of each phase and of each sequence of phase a
               (ikss_a_ka, ikss_a_degree ... ikss2_ka, ikss2_degree), with angles referred to the
               equivalent voltage source c Un / sqrt(3) of phase a; the phasors are those of the
-              equivalent voltage source, and the current sources of sgen add to ikss_ka only: where
-              the branches hold them (below), those at the faulted bus do not add up to ikss1_ka
+              equivalent voltage source, and the current sources of sgen add to ikss_ka and ike_ka only:
+              where the branches hold them (below), those at the faulted bus do not add up to ikss1_ka
 
-            - the current to earth ike_ka
+            - the current to earth ike_ka, with what the current sources of sgen add to it (IEC
+              60909-0:2016, formulas (53) and (55)), so that it is not 3 ikss0_ka where they feed the fault
 
             - in the unbalanced faults, the negative-sequence impedance rk2_ohm, xk2_ohm
 
@@ -203,7 +211,9 @@ def calc_sc(net, bus=None,
             generator takes the factor of the equivalent generator of its power station unit, where the
             transformer it names or that is marked at its bus forms no unit with it, where its K_G
             is not calculated, and in the unbalanced faults where its r2_ohm or x2_ohm is missing and its
-            positive-sequence value is taken, or negative and it is left out;
+            positive-sequence value is taken, or negative and it is left out. In the unbalanced faults of
+            case "max", the note of res_sgen_sc says the same of each sgen, and where its source current is
+            that of the three-phase fault because k_2ph or k_1ph is missing;
 
             and, with branch_results, res_line_sc, res_trafo_sc, res_trafo3w_sc, res_impedance_sc and
             res_switch_sc give at each end (from, to; hv, mv, lv; a switch's from its bus toward its
@@ -490,21 +500,20 @@ def _solve_sequence(net, ppci):
 def _negative_sequence_ppci(net, ppci):
     """
     The negative-sequence network of an unbalanced fault, solved: the positive-sequence one with each generator's
-    Z(2)G in place of its Z(1)G, both with the factor ppci takes (ppc_conversion._add_gen_sc_z_kg_ks). Everything else
-    keeps Z(2) = Z(1):
+    Z(2)G in place of its Z(1)G, both with the factor ppci takes (ppc_conversion._add_gen_sc_z_kg_ks), and the Z(2)
+    given for each sgen in place of its Z(1) (ppc_conversion._add_sgen_negative_sequence): Z(2)ii "is the ith diagonal
+    element of the nodal impedance matrix of the negative-sequence system including the impedances of the power station
+    units with full size converter" (IEC 60909-0:2016, formula (47)). Everything else keeps Z(2) = Z(1):
 
     - "In network feeders, transformers, overhead lines, cables and reactors, positive-sequence and negative-sequence
       short-circuit impedances are equal: Z(2) = Z(1)." (IEC 60909-0:2016, 6.1);
-    - asynchronous motors have one impedance "in the positive- and negative-sequence systems" (6.10), and of wind power
-      station units with asynchronous generator "Z(2)WA/ZWA = 1 can be used" (6.8.2);
-    - the Z(2) of the doubly fed units and of those with full size converter is the manufacturer's (6.8.3 and 6.9), and
-      no element gives it: the first keep Z(2) = Z(1), and the current sources have none.
+    - asynchronous motors have one impedance "in the positive- and negative-sequence systems" (6.10).
 
-    Where no generator changes, ppci itself: Z(2) = Z(1), with nothing more to solve. internal "solved" is False where
-    the network cannot be solved.
+    Where no generator and no sgen changes, ppci itself: Z(2) = Z(1), with nothing more to solve. internal "solved" is
+    False where the network cannot be solved.
 
-    A connected part whose every source is a generator open in the negative sequence (an infinite Z(2)G) has no path to
-    earth there: its Z(2) is infinite, held as the zero sequence's (internal "unearthed" and "unearthed_voltage",
+    A connected part whose every source is open in the negative sequence (an infinite Z(2)) has no path to earth there:
+    its Z(2) is infinite, held as the zero sequence's (internal "unearthed" and "unearthed_voltage",
     impedance._calc_ybus_zero).
     """
     if net._options["fault"] == "3ph":
@@ -513,13 +522,15 @@ def _negative_sequence_ppci(net, ppci):
     rows = ppci["bus"][gen]
     y2 = _generator_admittance(rows, (GS_GEN2, BS_GEN2, GS_IN2, BS_IN2))
     change = y2 - _generator_admittance(rows)
-    if not np.any(change):
+    sgen_change = ppci["bus"][:, [GS_SGEN2, BS_SGEN2]]
+    if not np.any(change) and not np.any(sgen_change):
         return ppci
     ppci_2 = {"baseMVA": ppci["baseMVA"], "bus": ppci["bus"].copy(), "branch": ppci["branch"], "internal": {}}
     ppci_2["bus"][gen, GS] += change.real
     ppci_2["bus"][gen, BS] += change.imag
+    ppci_2["bus"][:, [GS, BS]] += sgen_change
     _calc_ybus(ppci_2)
-    if np.any(y2 == 0):
+    if np.any(y2 == 0) or np.any(sgen_change):
         unearthed = _unearthed(ppci_2["internal"]["Ybus"], ppci_2["bus"], ppci_2["branch"], ppci_2["baseMVA"])
         if np.any(unearthed):
             ppci_2["bus"][unearthed, GS] += ppci_2["baseMVA"]

@@ -18,10 +18,11 @@ from pandapower.pypower.idx_brch_sc import IKSS_F, IKSS_T, IP_F, IP_T, ITH_F, IT
 from pandapower.pypower.idx_bus_sc import C_MIN, C_MAX, KAPPA, R_EQUIV, IKSS1, IP, ITH, \
     X_EQUIV, IKSS2, IKSS2_PHASOR, IKCV, M, R_EQUIV_OHM, X_EQUIV_OHM, V_G, K_SG, SKSS, \
     PHI_IKSS1_DEGREE, PHI_IKSS2_DEGREE, PHI_IKCV_DEGREE, IKSS_SEQ0, PHI_IKSS_SEQ0_DEGREE, \
-    IKSS_SEQ1, PHI_IKSS_SEQ1_DEGREE, IKSS_SEQ2, PHI_IKSS_SEQ2_DEGREE, SC_NOTE, IK, N, R_EQUIV2, X_EQUIV2
+    IKSS_SEQ1, PHI_IKSS_SEQ1_DEGREE, IKSS_SEQ2, PHI_IKSS_SEQ2_DEGREE, SC_NOTE, IK, N, R_EQUIV2, X_EQUIV2, \
+    SOURCE_RISE
 from pandapower.shortcircuit.breaking import _n_factor
 from pandapower.shortcircuit.impedance import _calc_zbus_diag
-from pandapower.shortcircuit.ppc_conversion import _current_sources
+from pandapower.shortcircuit.ppc_conversion import _current_sources, _source_angles, _source_current_factor
 
 import logging
 
@@ -262,15 +263,24 @@ def _current_source_current(net, ppci, bus_idx):
     1/Zii * sum(Zij * IskPFj), where "Zii, Zij are the absolute values of the elements of the nodal impedance matrix
     of the positive-sequence system" (7.2.1): a sum of magnitudes.
 
-    Interpretations: with current_angle_degree, the angles the user gives count and the currents add up as phasors;
-    the branch currents are those of the phasors in both cases (IKSS2_PHASOR), so that they balance at every bus. The
-    other faults and use_pre_fault_voltage, which is not a method of the standard, add phasors.
+    In the unbalanced faults it is that of formulas (47), "2ph", (51) and (52), "2ph-e", and (55), "1ph". In each of
+    them, and in (53) for the current to earth, sum(Z(1)ij * I(1)skj) stands beside cmax Un / sqrt(3), with the same
+    factor of Z(1)ii, Z(2)ii and Z(0)ii: the current sources add to I''k of the equivalent voltage source the share by
+    which they raise its voltage (SOURCE_RISE). The source current is that of the fault
+    (ppc_conversion._source_current_factor).
+
+    Interpretations: (47), (51) to (53) and (55) sum magnitudes as (34) does, though their legends say only "elements of
+    the nodal impedance matrix" (IEC 60909-0:2026, 7.3 to 7.5: "the absolute value of the element"). With
+    current_angle_degree, the angles the user gives count and the currents add up as phasors, in every fault; the
+    branch currents of "3ph" are those of the phasors in both cases (IKSS2_PHASOR), so that they balance at every bus.
+    use_pre_fault_voltage, which is not a method of the standard, adds phasors.
     """
     case = net._options["case"]
     fault_impedance = net._options["fault_impedance"]
     ppci["bus"][:, IKCV] = 0
     ppci["bus"][:, PHI_IKCV_DEGREE] = -90
     ppci["bus"][:, IKSS2] = 0
+    ppci["bus"][:, SOURCE_RISE] = 0
     type_c = net._options["use_pre_fault_voltage"]
     # sgen current source contribution only for Type A and case "max" or type C:
     if case != "max" and not type_c:
@@ -285,13 +295,13 @@ def _current_source_current(net, ppci, bus_idx):
     complete = net._is_elements_final["sgen"] & (ppci["internal"]["sgen_missing"] == "")
     if not np.any(complete):
         return
-    sgen = net.sgen[_current_sources(net, complete)]
+    sources = _current_sources(net, complete)
+    sgen = net.sgen[sources]
     if len(sgen) == 0:
         return
-    if "current_angle_degree" in sgen.columns:
-        sgen_angle = np.deg2rad(sgen.current_angle_degree.values)
-    else:
-        sgen_angle = None
+    sgen_angle = _source_angles(net)
+    if sgen_angle is not None:
+        sgen_angle = np.deg2rad(sgen_angle[sources])
 
     baseI = ppci["internal"]["baseI"]
     sgen_buses = sgen.bus.values
@@ -310,10 +320,10 @@ def _current_source_current(net, ppci, bus_idx):
         i_sgen_pu = np.abs(i_sgen_pu)
         extra_angle = ppci["bus"][sgen_buses_ppc, VA]
     else:
-        i_sgen_pu = (sgen.sn_mva.values / net.sn_mva * sgen.k.values)
+        i_sgen_pu = (sgen.sn_mva.values / net.sn_mva * _source_current_factor(net)[0][sources])
         extra_angle = 0
 
-    if sgen_angle is not None and fault == "3ph":
+    if sgen_angle is not None:
         i_sgen_pu = i_sgen_pu * np.exp(sgen_angle * 1j)
     # if case == "min":
     #     i_sgen_pu *= 0
@@ -321,32 +331,50 @@ def _current_source_current(net, ppci, bus_idx):
     buses, ikcv_pu, _ = _sum_by_group(sgen_buses_ppc, i_sgen_pu, i_sgen_pu)
     ikcv_pu = ikcv_pu.flatten()
     ppci["bus"][buses, [IKCV]] = ikcv_pu if sgen_angle is None else np.abs(ikcv_pu)
-    if sgen_angle is not None and fault == "3ph":
+    if sgen_angle is not None:
         ppci["bus"][buses, PHI_IKCV_DEGREE] = np.angle(ikcv_pu, deg=True)
+
+    if fault != "3ph":
+        c = ppci["bus"][bus_idx, C_MAX]
+        ppci["bus"][bus_idx, SOURCE_RISE] = _source_voltage(net, ppci, buses, ikcv_pu, bus_idx, sgen_angle is None) / c
+        ppci["bus"][bus_idx, IKSS2] = ppci["bus"][bus_idx, IKSS1] * ppci["bus"][bus_idx, SOURCE_RISE]
+        ppci["bus"][:, PHI_IKSS2_DEGREE] = 0
+        ppci["bus"][buses, IKCV] /= baseI[buses]
+        return
 
     if net["_options"]["inverse_y"]:
         Zbus = ppci["internal"]["Zbus"]
         diagZ = np.diag(Zbus).copy()  # here diagZ is not writeable
-        if sgen_angle is None and fault == "3ph":
+        if sgen_angle is None:
             ppci["bus"][buses, PHI_IKCV_DEGREE] = -np.angle(diagZ[buses], deg=True) + extra_angle
         diagZ[bus_idx] += fault_impedance
         i_kss_2 = 1 / diagZ * np.dot(Zbus, ppci["bus"][:, IKCV] * np.exp(np.deg2rad(ppci["bus"][:, PHI_IKCV_DEGREE]) * 1j))
     else:
         ybus_fact = ppci["internal"]["ybus_fact"]
         diagZ = _calc_zbus_diag(net, ppci)
-        if sgen_angle is None and fault == "3ph":
+        if sgen_angle is None:
             ppci["bus"][buses, PHI_IKCV_DEGREE] = -np.angle(diagZ[buses], deg=True) + extra_angle
         diagZ[bus_idx] += fault_impedance
         i_kss_2 = ybus_fact(ppci["bus"][:, IKCV] * np.exp(np.deg2rad(ppci["bus"][:, PHI_IKCV_DEGREE]) * 1j)) / diagZ
 
     ppci["bus"][:, IKSS2] = ppci["bus"][:, IKSS2_PHASOR] = np.abs(i_kss_2 / baseI)
-    if fault == "3ph" and sgen_angle is None and not type_c:
-        i_abs = np.zeros(len(bus_idx))
-        for bus, i_source in zip(buses, ppci["bus"][buses, IKCV]):
-            i_abs += np.abs(_z_columns(net, ppci, [bus])[bus_idx, 0]) * i_source
-        ppci["bus"][bus_idx, IKSS2] = i_abs / np.abs(diagZ[bus_idx]) / baseI[bus_idx]
-    ppci["bus"][:, PHI_IKSS2_DEGREE] = np.angle(i_kss_2, deg=True) if fault == "3ph" else 0
+    if sgen_angle is None and not type_c:
+        v_abs = _source_voltage(net, ppci, buses, ikcv_pu, bus_idx, True)
+        ppci["bus"][bus_idx, IKSS2] = v_abs / np.abs(diagZ[bus_idx]) / baseI[bus_idx]
+    ppci["bus"][:, PHI_IKSS2_DEGREE] = np.angle(i_kss_2, deg=True)
     ppci["bus"][buses, IKCV] /= baseI[buses]
+
+
+def _source_voltage(net, ppci, buses, current, bus_idx, magnitudes):
+    """
+    sum(Z(1)ij * Ij) at the ppci buses bus_idx (i), per unit, of the currents of the ppci buses given (j): the sum of
+    magnitudes, or the magnitude of the phasors' sum.
+    """
+    v = np.zeros(len(bus_idx), dtype=np.float64 if magnitudes else np.complex128)
+    for bus, i_source in zip(buses, current):
+        z = _z_columns(net, ppci, [bus])[bus_idx, 0]
+        v += np.abs(z) * i_source if magnitudes else z * i_source
+    return np.abs(v)
 
 
 def _calc_ip(net, ppci):

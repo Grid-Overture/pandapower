@@ -23,6 +23,26 @@ where :math:`s\_n\_kva` is the rated power of the generator and :math:`k` is the
 
 In a three-phase fault of the maximum case, the current sources add to :math:`I''_k` the sum of the magnitudes
 :math:`\frac{1}{Z_{ii}} \sum_j Z_{ij} \cdot I_{skPFj}` (IEC 60909-0:2016, formula (34)), unless the column
-``current_angle_degree`` of the sgen table gives their angles: they are then added as phasors, as in the other faults
-and with ``use_pre_fault_voltage=True``. The branch currents are always those of the phasors, with the default
+``current_angle_degree`` of the sgen table gives their angles: they are then added as phasors, as with
+``use_pre_fault_voltage=True``. The branch currents are always those of the phasors, with the default
 angles above where none are given.
+
+In the unbalanced faults of the maximum case they add to each current of the equivalent voltage source, the one to earth
+too, its share
+
+.. math::
+    \frac{\sum_j Z_{(1)ij} \cdot I_{(1)skj}}{c_{max} \cdot U_n / \sqrt{3}}
+
+which is what formulas (47), "2ph", (51) to (53), "2ph-e", and (55), "1ph", of IEC 60909-0:2016 add. The sum is of
+magnitudes, or of phasors with ``current_angle_degree``. "The source current depends on the type of short circuit and has
+to be provided by the manufacturer." (6.9): it is :math:`k\_2ph` times the rated current in "2ph" and "2ph-e",
+:math:`k\_1ph` times in "1ph", and :math:`k` times, as in "3ph", where these are not given.
+
+In the negative sequence, a full converter element and a DFIG have the impedance ``r2_ohm`` + j ``x2_ohm`` their
+manufacturer gives, in ohm at their bus (6.8.3 and 6.9). A value not given for a DFIG is that of its positive sequence
+(7.1.1). A full converter with neither value is open in the negative sequence: "The positive-sequence shunt impedance ZPC
+and the negative-sequence impedance Z(2)PC are assumed to be infinite." (IEC 60909-0:2026, 6.11.5). With one of them the
+other is zero, an interpretation: ``x2_ohm`` alone is a pure reactance and ``r2_ohm`` alone a pure resistance. Zero and
+infinite values are taken as given; an sgen with a negative one is left out of the unbalanced faults, with a warning.
+With ``sequence_results=True``, the column "note" of ``res_sgen_sc`` tells for each sgen which data are missing and what
+is taken instead.

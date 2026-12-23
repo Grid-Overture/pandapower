@@ -193,19 +193,13 @@ def test_all_currents_1ph_max():
     i_bus_with_sgen = net.res_bus_sc.copy()
     i_line_with_gen = net.res_line_sc.copy()
 
-    # Without generator
-    net = three_bus_example()
-    net.sgen.in_service = False
-    calc_sc(net, case="max", fault='1ph')
-    i_bus_without_sgen = net.res_bus_sc.copy()
+    # Line 0 carries the source current of the sgen to the fault at bus 0, and what the sgen does not feed of the faults
+    # at buses 1 and 2
+    i_sgen = 1.2 * 2. / (np.sqrt(3) * 110.)
 
-    # Isolate sgen contrib
-    i_bus_only_sgen = i_bus_with_sgen - i_bus_without_sgen
-
-    assert np.isclose(i_line_with_gen.ikss_ka.loc[(0, 0)], i_bus_only_sgen.ikss_ka.at[0], atol=1e-4)
-    assert np.isclose(i_line_with_gen.ikss_ka.loc[(0, 1)], i_bus_without_sgen.ikss_ka.at[1], atol=1e-4)
-    assert np.isclose(i_line_with_gen.ikss_ka.loc[(0, 2)], i_bus_without_sgen.ikss_ka.at[2] - (
-            i_bus_only_sgen.ikss_ka.at[1] - i_bus_only_sgen.ikss_ka.at[2]), atol=1e-4)
+    assert np.isclose(i_line_with_gen.ikss_ka.loc[(0, 0)], i_sgen, atol=1e-4)
+    assert np.isclose(i_line_with_gen.ikss_ka.loc[(0, 1)], i_bus_with_sgen.ikss_ka.at[1] - i_sgen, atol=1e-4)
+    assert np.isclose(i_line_with_gen.ikss_ka.loc[(0, 2)], i_bus_with_sgen.ikss_ka.at[2] - i_sgen, atol=1e-4)
     assert np.isclose(i_line_with_gen.ikss_ka.loc[(1, 0)], 0., atol=1e-4)
     assert np.isclose(i_line_with_gen.ikss_ka.loc[(1, 1)], 0., atol=1e-4)
     assert np.isclose(i_line_with_gen.ikss_ka.loc[(1, 2)], i_bus_with_sgen.ikss_ka.at[2], atol=1e-4)

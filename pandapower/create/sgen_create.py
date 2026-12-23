@@ -55,6 +55,10 @@ def create_sgen(
     max_ik_ka: float = nan,
     kappa: float = nan,
     lrc_pu: float = nan,
+    k_2ph: float = nan,
+    k_1ph: float = nan,
+    r2_ohm: float = nan,
+    x2_ohm: float = nan,
     **kwargs,
 ) -> Int:
     """
@@ -112,6 +116,14 @@ def create_sgen(
             (provided by the manufacturer). Relevant if the generator_type is "async_doubly_fed". If the superposition method is used (use_pre_fault_voltage=True), this parameter is used to pass through the max. current limit of the machine in p.u.
         current_source: Model this sgen as a current source during short-circuit calculations; useful in some cases,
             for example the simulation of fullsize converters per IEC 60909-0:2016.
+        k_2ph: Ratio of the positive-sequence source current of a full size converter to its nominal current in a
+            line-to-line short circuit, with earth connection or not (provided by the manufacturer); k if not given
+        k_1ph: The same ratio in a line-to-earth short circuit; k if not given
+        r2_ohm: Negative-sequence resistance in ohm at the bus of the sgen, for the unbalanced faults of the shortcircuit
+            calculation (provided by the manufacturer)
+        x2_ohm: Negative-sequence reactance in ohm, as r2_ohm. One not given is that of the positive sequence; of a full
+            size converter, which has none, it is zero, and with neither given the converter is open in the negative
+            sequence, as with an infinite value. A negative one leaves the sgen out of those faults
 
     Returns:
         The ID of the created sgen
@@ -152,6 +164,10 @@ def create_sgen(
     _set_value_if_not_nan(net, index, curve_style, "curve_style", "sgen", dtype=object, default_val=None)
 
     _set_value_if_not_nan(net, index, rx, "rx", "sgen")  # rx is always required
+    _set_value_if_not_nan(net, index, k_2ph, "k_2ph", "sgen")
+    _set_value_if_not_nan(net, index, k_1ph, "k_1ph", "sgen")
+    _set_value_if_not_nan(net, index, r2_ohm, "r2_ohm", "sgen")
+    _set_value_if_not_nan(net, index, x2_ohm, "x2_ohm", "sgen")
     if np.isfinite(kappa):
         _set_value_if_not_nan(net, index, kappa, "kappa", "sgen")
     _set_value_if_not_nan(
@@ -198,6 +214,10 @@ def create_sgens(
     max_ik_ka: float = nan,
     kappa: float = nan,
     lrc_pu: float = nan,
+    k_2ph: float | Iterable[float] = nan,
+    k_1ph: float | Iterable[float] = nan,
+    r2_ohm: float | Iterable[float] = nan,
+    x2_ohm: float | Iterable[float] = nan,
     **kwargs,
 ) -> npt.NDArray[Int]:
     """
@@ -237,6 +257,14 @@ def create_sgens(
         max_ik_ka: the highest instantaneous short-circuit value in case of a three-phase short-circuit (provided by the manufacturer). Relevant if the generator_type is "async_doubly_fed".
         kappa: the factor for the calculation of the peak short-circuit current, referred to the high-voltage side (provided by the manufacturer). Relevant if the generator_type is "async_doubly_fed".
         current_source: Model this sgen as a current source during shortcircuit calculations; useful in some cases, for example the simulation of fullsize converters per IEC 60909-0:2016.
+        k_2ph: Ratio of the positive-sequence source current of a full size converter to its nominal current in a
+            line-to-line short circuit, with earth connection or not (provided by the manufacturer); k if not given
+        k_1ph: The same ratio in a line-to-earth short circuit; k if not given
+        r2_ohm: Negative-sequence resistance in ohm at the bus of the sgen, for the unbalanced faults of the shortcircuit
+            calculation (provided by the manufacturer)
+        x2_ohm: Negative-sequence reactance in ohm, as r2_ohm. One not given is that of the positive sequence; of a full
+            size converter, which has none, it is zero, and with neither given the converter is open in the negative
+            sequence, as with an infinite value. A negative one leaves the sgen out of those faults
 
     Returns:
         The IDs of the created elements
@@ -271,6 +299,10 @@ def create_sgens(
         net, "sgen", entries, index, "controllable", controllable, dtype=bool_, default_val=False
     )
     _add_to_entries_if_not_nan(net, "sgen", entries, index, "rx", rx)  # rx is always required
+    _add_to_entries_if_not_nan(net, "sgen", entries, index, "k_2ph", k_2ph)
+    _add_to_entries_if_not_nan(net, "sgen", entries, index, "k_1ph", k_1ph)
+    _add_to_entries_if_not_nan(net, "sgen", entries, index, "r2_ohm", r2_ohm)
+    _add_to_entries_if_not_nan(net, "sgen", entries, index, "x2_ohm", x2_ohm)
     if np.isfinite(kappa):
         _add_to_entries_if_not_nan(
             net, "sgen", entries, index, "kappa", kappa
