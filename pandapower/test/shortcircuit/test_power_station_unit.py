@@ -95,10 +95,10 @@ def z_trafo(vk=12.):
 def z_trafo0(k):
     """
     Z(0) of the YNd transformer seen from its star: its T (si0_hv_partial 0.9, mag0_percent 100), the delta's leg in
-    parallel with the magnetizing leg, the factor k on the three legs (6.7.2).
+    parallel with the magnetizing leg, the factor k on the leakage (6.7.2) and not on the magnetizing leg.
     """
-    z = z_trafo(11.)
-    return k * (0.9 * z + parallel(0.1 * z, 0.11j * 120. ** 2 / 100.))
+    z = k * z_trafo(11.)
+    return 0.9 * z + parallel(0.1 * z, 0.11j * 120. ** 2 / 100.)
 
 
 def z_gen(g, r_gf=None):

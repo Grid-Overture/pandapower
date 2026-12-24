@@ -1529,6 +1529,8 @@ def _add_sc_options(
     ib: bool = False,
     ik: bool = False,
     tmin_s: float | None = None,
+    trafo_zero_leakage: Literal["whole", "split", "bounds"] = "whole",
+    trafo_zero_mag_correction: bool = False,
 ) -> None:
     """
     creates dictionary for pf, opf and short circuit calculations from input parameters.
@@ -1555,6 +1557,8 @@ def _add_sc_options(
         "ib": ib,
         "ik": ik,
         "tmin_s": tmin_s,
+        "trafo_zero_leakage": trafo_zero_leakage,
+        "trafo_zero_mag_correction": trafo_zero_mag_correction,
     }
     _add_options(net, options)
 

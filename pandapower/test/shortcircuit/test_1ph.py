@@ -58,25 +58,38 @@ def add_network(net, vector_group):
     return l1, l2, t1
 
 
-def test_1ph_shortcircuit():
-    # vector groups without "N" have no impact on the 1ph
+# the options of calc_sc that give the numbers of v3.5.6+go.5
+GO5 = {"trafo_zero_leakage": "split", "trafo_zero_mag_correction": True}
+
+
+@pytest.mark.parametrize("options", ({}, GO5), ids=("default", "go.5"))
+def test_1ph_shortcircuit(options):
+    # vector groups without "N" have no impact on the 1ph. By default Yyn, YNy and YNyn are those of upstream's v3.5.6,
+    # and Dyn and YNd are not: upstream leaves their magnetizing leg out
     results = {
         "Yy": [0.52209347337, 0.74400073149, 0.74563682772, 0.81607276962],
-        "Yyn": [0.52209347337, 2.59835421232, 1.71324324436, 1.12965570661],
+        "Yyn": [0.52209347337, 2.5145986133, 1.6737892808, 1.1117955913],
         "Yd": [0.52209347337, 0.74400073149, 0.74563682772, 0.81607276962],
-        "YNy": [0.63099016450, 0.74400073149, 0.74563682772, 0.81607276962],
-        "YNyn": [0.62754277871, 2.98920882335, 1.89224039816, 1.20872180360],
-        "YNd": [0.75703997877, 0.74400073149, 0.74563682772, 0.81607276962],
+        "YNy": [0.6291931171, 0.74400073149, 0.74563682772, 0.81607276962],
+        "YNyn": [0.62623661918, 2.9829679356, 1.8895041867, 1.2075537026],
+        "YNd": [0.75703948363, 0.74400073149, 0.74563682772, 0.81607276962],
         "Dy": [0.52209347337, 0.74400073149, 0.74563682772, 0.81607276962],
-        "Dyn": [0.52209347337, 3.51391321258, 2.11177570848, 1.29918770195],
+        "Dyn": [0.52209347337, 3.51374791874, 2.11171498237, 1.29916474681],
         "Dd": [0.52209347337, 0.74400073149, 0.74563682772, 0.81607276962]
     }
+    if options:
+        results.update({
+            "Yyn": [0.52209347337, 2.59835421232, 1.71324324436, 1.12965570661],
+            "YNy": [0.63099016450, 0.74400073149, 0.74563682772, 0.81607276962],
+            "YNyn": [0.62754277871, 2.98920882335, 1.89224039816, 1.20872180360],
+            "YNd": [0.75703997877, 0.74400073149, 0.74563682772, 0.81607276962],
+            "Dyn": [0.52209347337, 3.51391321258, 2.11177570848, 1.29918770195]})
 
     for vc, result in results.items():
         net = create_empty_network(sn_mva=17)
         add_network(net, vc)
         try:
-            calc_sc(net, fault="1ph", case="max")
+            calc_sc(net, fault="1ph", case="max", **options)
         except Exception as e:
             raise UserWarning(f"{str(e)}: Did not converge after adding transformer with vector group {vc}")
         check_results(net, vc, result)
@@ -117,12 +130,13 @@ def test_1ph_shortcircuit_3w():
             assert np.allclose(net.res_bus_sc.ikss_ka.at[bus], net2.res_bus_sc.ikss_ka.at[bus], rtol=0, atol=1e-9)
 
 
-def test_1ph_shortcircuit_min():
+@pytest.mark.parametrize("options", ({}, GO5), ids=("default", "go.5"))
+def test_1ph_shortcircuit_min(options):
     results = {
                  "Yy":  [0.52209345151, 0.66680074537, 0.66803609106, 0.72571559085]
-                ,"Yyn": [0.52209345151, 2.47540030144, 1.57193034581, 1.00510922605]
+                ,"Yyn": [0.52209345151, 2.40601861813, 1.54211362172, 0.99258179645]
                 ,"Yd":  [0.52209345151, 0.66680074537, 0.66803609106, 0.72571559085]
-                ,"YNy": [0.62360947733, 0.66680074537, 0.66803609106, 0.72571559085]
+                ,"YNy": [0.62305132639, 0.66680074537, 0.66803609106, 0.72571559085]
                 ,"YNyn":[0.62019004941, 2.90615348290, 1.75300032937, 1.07961489722]
                 ,"YNd": [0.75375262991, 0.66680074537, 0.66803609106, 0.72571559085]
                 ,"Dy":  [0.52209345151, 0.66680074537, 0.66803609106, 0.72571559085]
@@ -140,12 +154,16 @@ def test_1ph_shortcircuit_min():
 #        "Dd": [0.52209346201, 0.66632662571, 0.66756160176, 0.72517293174]
 #    }
 
+    if options:
+        results.update({"Yyn": [0.52209345151, 2.47540030144, 1.57193034581, 1.00510922605],
+                        "YNy": [0.62360947733, 0.66680074537, 0.66803609106, 0.72571559085]})
+
     for inv_y in (False, True):
         for vc, result in results.items():
             net = create_empty_network(sn_mva=16)
             add_network(net, vc)
             try:
-                calc_sc(net, fault="1ph", case="min", inverse_y=inv_y)
+                calc_sc(net, fault="1ph", case="min", inverse_y=inv_y, **options)
             except Exception as e:
                 raise UserWarning(f"{str(e)}: Did not converge after adding transformer with vector group {vc}")
             check_results(net, vc, result)
@@ -474,10 +492,15 @@ def test_line():
     assert np.allclose(net.res_bus_sc, res, rtol=0, atol=1e-6)
 
 
-def test_trafo():
-    results = {"Yy": [5.248639, 0], "Yyn": [5.248639, 0.854311], "Yd": [5.248639, 0], "Dy": [5.248639, 0],
-               "Dd": [5.248639, 0], "Dyn": [5.248639, 17.253467], "YNd": [6.325614, 0], "YNy": [5.266560, 0],
-               "YNyn": [5.266560, 14.416208]}
+@pytest.mark.parametrize("options", ({}, GO5), ids=("default", "go.5"))
+def test_trafo(options):
+    # by default Yyn, YNy and YNyn are those of upstream's v3.5.6
+    results = {"Yy": [5.248639, 0], "Yyn": [5.248639, 0.812581], "Yd": [5.248639, 0], "Dy": [5.248639, 0],
+               "Dd": [5.248639, 0], "Dyn": [5.248639, 17.253084], "YNd": [6.325541, 0], "YNy": [5.265657, 0],
+               "YNyn": [5.265737, 14.413729]}
+    if options:
+        results.update({"Yyn": [5.248639, 0.854311], "Dyn": [5.248639, 17.253467], "YNd": [6.325614, 0],
+                        "YNy": [5.266560, 0], "YNyn": [5.266560, 14.416208]})
 
     for vc in results.keys():
         net = create_empty_network(sn_mva=1)
@@ -491,11 +514,11 @@ def test_trafo():
                                                 vn_lv_kv=21, vk_percent=16, vkr_percent=0.5, pt_percent=12,
                                                 vk0_percent=15.2, vkr0_percent=0.5, vector_group=vc, mag0_percent=10000,
                                                 mag0_rx=0, si0_hv_partial=0.5)
-        calc_sc(net, fault="1ph", case="max")
+        calc_sc(net, fault="1ph", case="max", **options)
         res = net.res_bus_sc.copy()
 
         net.sn_mva = 123
-        calc_sc(net, fault="1ph", case="max")
+        calc_sc(net, fault="1ph", case="max", **options)
         assert np.allclose(net.res_bus_sc, res, rtol=0, atol=1e-6), f"failed for vector group {vc}"
         assert np.allclose(net.res_bus_sc.ikss_ka, results[vc], rtol=0, atol=1e-6), f"{vc}: inconsistent results"
 
